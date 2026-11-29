@@ -2226,6 +2226,33 @@ async function startServer() {
   });
 
   // ==========================================================================
+  // DOMAIN VERIFICATION (DISCORD /.well-known/discord)
+  // ==========================================================================
+  app.get("/.well-known/discord", (_req: Request, res: Response) => {
+    const envToken = process.env.DISCORD_DOMAIN_VERIFICATION?.trim();
+    if (envToken) {
+      return res.status(200).type("text/plain; charset=utf-8").send(envToken);
+    }
+
+    const candidatePaths = [
+      path.join(process.cwd(), "public", ".well-known", "discord"),
+      path.join(process.cwd(), "dist", ".well-known", "discord"),
+    ];
+    for (const filePath of candidatePaths) {
+      try {
+        if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+          const content = fs.readFileSync(filePath, "utf8").trim();
+          if (content) {
+            return res.status(200).type("text/plain; charset=utf-8").send(content);
+          }
+        }
+      } catch {}
+    }
+
+    return res.status(404).type("text/plain").send("Not Found");
+  });
+
+  // ==========================================================================
   // STATIC ASSETS & VITE SPA HANDLER
   // ==========================================================================
   const distPath = path.join(process.cwd(), "dist");
