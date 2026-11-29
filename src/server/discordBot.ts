@@ -78,15 +78,17 @@ export function initDiscordBot(db: any) {
       botTag = discordClient?.user?.tag || "Masarif Bot";
       console.log(`🤖 [Discord Bot] Connected and ready as ${botTag}!`);
 
-      // Initial check for scheduled daily backup
+      // Initial check for scheduled daily backup and activity logs
       setTimeout(() => {
         checkAndRunScheduledBackup().catch(() => {});
+        checkAndRunScheduledActivityLogs().catch(() => {});
       }, 10000);
     });
 
-    // Scheduled interval to check for daily backup every 30 minutes
+    // Scheduled interval to check for daily backup and activity reports every 30 minutes
     setInterval(() => {
       checkAndRunScheduledBackup().catch(() => {});
+      checkAndRunScheduledActivityLogs().catch(() => {});
     }, 30 * 60 * 1000);
 
     discordClient.on("messageCreate", async (message) => {
@@ -465,6 +467,11 @@ export const MSARIFY_CHANNELS = {
     topic: "💾 النسخ الاحتياطية اليومية لقاعدة بيانات مصاريفي (.sqlite)",
     description: "النسخ الاحتياطية التلقائية واليدوية لقاعدة البيانات"
   },
+  activity: {
+    name: "msarify-activity",
+    topic: "📊 تقارير نشاط المستخدمين اليومية والأسبوعية وتنبيهات الغياب",
+    description: "تقارير المستخدمين المتفاعلين وغير المتفاعلين ومؤشرات المنصة"
+  },
   users: {
     name: "msarify-users",
     topic: "👥 سجل تسجيل المستخدمين الجدد وإدارة الحسابات",
@@ -586,6 +593,7 @@ export async function resolveAdminTargetChannel(logType: string = 'system'): Pro
       // Map logType to channel key
       let channelKey = 'system';
       if (logType === 'backup') channelKey = 'backups';
+      else if (logType === 'activity') channelKey = 'activity';
       else if (logType === 'user') channelKey = 'users';
       else if (logType === 'security') channelKey = 'security';
       else if (logType === 'broadcast') channelKey = 'broadcasts';
@@ -697,7 +705,7 @@ export async function sendDailyBackupDiscord(explicitTrigger = false): Promise<{
     if (typeof dbInstance?.backup === "function") {
       await dbInstance.backup(tempBackupPath);
     } else {
-      const currentDbPath = process.env.DB_PATH || "data.db";
+      const currentDbPath = process.env.DB_PATH || (fs.existsSync("/home/msarify/database.sqlite") ? "/home/msarify/database.sqlite" : "data.db");
       fs.copyFileSync(currentDbPath, tempBackupPath);
     }
 
@@ -784,11 +792,403 @@ export async function checkAndRunScheduledBackup() {
   }
 }
 
+export function getUserActivityMetrics() {
+  if (!dbInstance) {
+    return {
+      totalUsers: 0,
+      activeToday: 0,
+      activeThisWeek: 0,
+      inactive3to7Days: 0,
+      inactive7to14Days: 0,
+      inactiveOver14Days: 0,
+      newUsersThisWeek: 0,
+      todayTransactionsCount: 0,
+      todayTransactionsVolume: 0,
+      weekTransactionsCount: 0,
+      weekTransactionsVolume: 0,
+      activeUsersListToday: [] as any[],
+      activeUsersListWeek: [] as any[],
+      inactiveListAlert: [] as any[],
+      topActiveUsersToday: [] as any[],
+      topActiveUsersWeek: [] as any[],
+    };
+  }
+
+  const allUsers: any[] = dbInstance.prepare("SELECT id, displayName, email, lastLoginAt, lastActiveAt, createdAt FROM users").all();
+  const totalUsers = allUsers.length;
+  const now = Date.now();
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const THREE_DAYS_MS = 3 * ONE_DAY_MS;
+  const SEVEN_DAYS_MS = 7 * ONE_DAY_MS;
+  const FOURTEEN_DAYS_MS = 14 * ONE_DAY_MS;
+
+  let activeToday = 0;
+  let activeThisWeek = 0;
+  let inactive3to7Days = 0;
+  let inactive7to14Days = 0;
+  let inactiveOver14Days = 0;
+  let newUsersThisWeek = 0;
+
+  const activeUsersListToday: any[] = [];
+  const activeUsersListWeek: any[] = [];
+  const inactiveListAlert: any[] = [];
+
+  for (const u of allUsers) {
+    const rawDate = u.lastActiveAt || u.lastLoginAt || u.createdAt;
+    const activityTime = rawDate ? new Date(rawDate).getTime() : 0;
+    const elapsed = activityTime > 0 ? (now - activityTime) : Infinity;
+
+    if (u.createdAt && (now - new Date(u.createdAt).getTime() <= SEVEN_DAYS_MS)) {
+      newUsersThisWeek++;
+    }
+
+    if (elapsed <= ONE_DAY_MS) {
+      activeToday++;
+      activeUsersListToday.push({
+        id: u.id,
+        name: u.displayName || u.email || 'مستخدم',
+        lastActiveAt: rawDate
+      });
+    }
+
+    if (elapsed <= SEVEN_DAYS_MS) {
+      activeThisWeek++;
+      activeUsersListWeek.push({
+        id: u.id,
+        name: u.displayName || u.email || 'مستخدم',
+        lastActiveAt: rawDate
+      });
+    } else if (elapsed > THREE_DAYS_MS && elapsed <= SEVEN_DAYS_MS) {
+      inactive3to7Days++;
+      inactiveListAlert.push({
+        name: u.displayName || u.email || 'مستخدم',
+        days: Math.floor(elapsed / ONE_DAY_MS),
+        severity: 'warning'
+      });
+    } else if (elapsed > SEVEN_DAYS_MS && elapsed <= FOURTEEN_DAYS_MS) {
+      inactive7to14Days++;
+      inactiveListAlert.push({
+        name: u.displayName || u.email || 'مستخدم',
+        days: Math.floor(elapsed / ONE_DAY_MS),
+        severity: 'danger'
+      });
+    } else {
+      inactiveOver14Days++;
+      inactiveListAlert.push({
+        name: u.displayName || u.email || 'مستخدم',
+        days: elapsed === Infinity ? -1 : Math.floor(elapsed / ONE_DAY_MS),
+        severity: 'dormant'
+      });
+    }
+  }
+
+  let todayTransactionsCount = 0;
+  let todayTransactionsVolume = 0;
+  let weekTransactionsCount = 0;
+  let weekTransactionsVolume = 0;
+  let topActiveUsersToday: any[] = [];
+  let topActiveUsersWeek: any[] = [];
+
+  try {
+    const todayTx: any = dbInstance.prepare(`
+      SELECT count(*) as count, coalesce(sum(amount), 0) as total 
+      FROM transactions 
+      WHERE datetime(date) >= datetime('now', '-1 day')
+    `).get();
+    if (todayTx) {
+      todayTransactionsCount = todayTx.count || 0;
+      todayTransactionsVolume = Math.round(todayTx.total || 0);
+    }
+
+    const weekTx: any = dbInstance.prepare(`
+      SELECT count(*) as count, coalesce(sum(amount), 0) as total 
+      FROM transactions 
+      WHERE datetime(date) >= datetime('now', '-7 days')
+    `).get();
+    if (weekTx) {
+      weekTransactionsCount = weekTx.count || 0;
+      weekTransactionsVolume = Math.round(weekTx.total || 0);
+    }
+
+    topActiveUsersToday = dbInstance.prepare(`
+      SELECT u.displayName, count(t.id) as txCount, coalesce(sum(t.amount), 0) as totalAmount
+      FROM transactions t 
+      JOIN users u ON t.userId = u.id 
+      WHERE datetime(t.date) >= datetime('now', '-1 day')
+      GROUP BY u.id 
+      ORDER BY txCount DESC 
+      LIMIT 5
+    `).all() || [];
+
+    topActiveUsersWeek = dbInstance.prepare(`
+      SELECT u.displayName, count(t.id) as txCount, coalesce(sum(t.amount), 0) as totalAmount
+      FROM transactions t 
+      JOIN users u ON t.userId = u.id 
+      WHERE datetime(t.date) >= datetime('now', '-7 days')
+      GROUP BY u.id 
+      ORDER BY txCount DESC 
+      LIMIT 7
+    `).all() || [];
+  } catch (err) {
+    console.warn("Error querying activity transaction stats:", err);
+  }
+
+  return {
+    totalUsers,
+    activeToday,
+    activeThisWeek,
+    inactive3to7Days,
+    inactive7to14Days,
+    inactiveOver14Days,
+    newUsersThisWeek,
+    activeUsersListToday,
+    activeUsersListWeek,
+    inactiveListAlert,
+    todayTransactionsCount,
+    todayTransactionsVolume,
+    weekTransactionsCount,
+    weekTransactionsVolume,
+    topActiveUsersToday,
+    topActiveUsersWeek,
+  };
+}
+
+export async function sendDailyUserActivityDiscord(explicitTrigger = false): Promise<{
+  success: boolean;
+  message: string;
+  channelName?: string;
+}> {
+  if (!discordClient || !isBotReady) {
+    return { success: false, message: "بوت ديسكورد غير متصل حالياً" };
+  }
+
+  const enabled = getSystemSetting("discord_daily_activity_enabled", "1") !== "0";
+  if (!enabled && !explicitTrigger) {
+    return { success: false, message: "تقارير النشاط اليومي معطلة في الإعدادات" };
+  }
+
+  const channel = await resolveAdminTargetChannel("activity");
+  if (!channel) {
+    return { success: false, message: "لم يتم العثور على القناة المخصصة لإرسال التقرير اليومي" };
+  }
+
+  const metrics = getUserActivityMetrics();
+  const now = new Date();
+  const dateFormatted = now.toLocaleDateString("ar-SA", { dateStyle: "full" });
+  const timeFormatted = now.toLocaleTimeString("ar-SA", { timeStyle: "medium" });
+
+  const activeRateToday = metrics.totalUsers > 0 
+    ? Math.round((metrics.activeToday / metrics.totalUsers) * 100) 
+    : 0;
+
+  let activeUsersSummary = "لا يوجد مستخدمون متفاعلون مسجلون اليوم.";
+  if (metrics.topActiveUsersToday && metrics.topActiveUsersToday.length > 0) {
+    activeUsersSummary = metrics.topActiveUsersToday
+      .map((u: any, idx: number) => {
+        const medal = idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : "🔹";
+        return `${medal} **${u.displayName || 'مستخدم'}**: ${u.txCount} عمليات (${Math.round(u.totalAmount).toLocaleString()} ر.س)`;
+      })
+      .join("\n");
+  } else if (metrics.activeUsersListToday.length > 0) {
+    activeUsersSummary = metrics.activeUsersListToday
+      .slice(0, 8)
+      .map((u: any) => `🔹 **${u.name}** (تسجيل دخول وتصفح)`)
+      .join("\n");
+  }
+
+  let inactiveAlertsSummary = "✅ لا يوجد مستخدمون متغيبون حالياً، الجميع متفاعل!";
+  const absentUsers = metrics.inactiveListAlert.filter((u: any) => u.severity === 'warning' || u.severity === 'danger' || u.severity === 'dormant');
+  if (absentUsers.length > 0) {
+    inactiveAlertsSummary = absentUsers
+      .slice(0, 8)
+      .map((u: any) => {
+        if (u.days === -1) {
+          return `❄️ **${u.name}**: لم يسجل أي نشاط إطلاقاً`;
+        }
+        const icon = u.severity === 'warning' ? '⚠️' : u.severity === 'danger' ? '🚨' : '❄️';
+        return `${icon} **${u.name}**: متغيب منذ **${u.days}** يوماً`;
+      })
+      .join("\n");
+    if (absentUsers.length > 8) {
+      inactiveAlertsSummary += `\n... و ${absentUsers.length - 8} مستخدمين آخرين.`;
+    }
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(0x0284C7)
+    .setTitle("📊 تقرير النشاط والتفاعل اليومي (Daily Activity)")
+    .setDescription(
+      explicitTrigger
+        ? "⚡ **تم إنشاء وإرسال تقرير النشاط اليومي بطلب فوري من لوحة الإدارة.**"
+        : "🔄 **تقرير النشاط اليومي التلقائي لمتابعة المستخدمين النشطين والمتغيبين.**"
+    )
+    .addFields(
+      { name: "👥 إجمالي المسجلين", value: `${metrics.totalUsers} مستخدم`, inline: true },
+      { name: "⚡ المتفاعلون اليوم (24h)", value: `**${metrics.activeToday}** مستخدم (${activeRateToday}%)`, inline: true },
+      { name: "💳 عمليات اليوم", value: `${metrics.todayTransactionsCount} عملية (${metrics.todayTransactionsVolume.toLocaleString()} ر.س)`, inline: true },
+      { name: "⚠️ غياب (3 - 7 أيام)", value: `${metrics.inactive3to7Days} مستخدم`, inline: true },
+      { name: "🚨 غياب (7 - 14 يوماً)", value: `${metrics.inactive7to14Days} مستخدم`, inline: true },
+      { name: "❄️ انقطاع (+14 يوماً)", value: `${metrics.inactiveOver14Days} مستخدم`, inline: true },
+      { name: "🌟 أكثر المستخدمين نشاطاً اليوم", value: activeUsersSummary, inline: false },
+      { name: "🔔 تنبيهات المتابعة للمتغيبين عن المنصة", value: inactiveAlertsSummary, inline: false },
+      { name: "📅 التاريخ والوقت", value: `${dateFormatted} - ${timeFormatted}`, inline: false }
+    )
+    .setFooter({ text: "مصاريفي - إدارة وتفاعل المستخدمين" })
+    .setTimestamp();
+
+  await channel.send({ embeds: [embed] });
+
+  setSystemSetting("discord_last_daily_activity_at", now.toISOString());
+
+  const channelDisplayName = channel.guild ? `${channel.guild.name} (#${channel.name})` : `#${channel.name}`;
+  return {
+    success: true,
+    message: `تم إرسال تقرير النشاط اليومي بنجاح إلى ديسكورد: ${channelDisplayName}`,
+    channelName: channel.name,
+  };
+}
+
+export async function sendWeeklyUserActivityDiscord(explicitTrigger = false): Promise<{
+  success: boolean;
+  message: string;
+  channelName?: string;
+}> {
+  if (!discordClient || !isBotReady) {
+    return { success: false, message: "بوت ديسكورد غير متصل حالياً" };
+  }
+
+  const enabled = getSystemSetting("discord_weekly_activity_enabled", "1") !== "0";
+  if (!enabled && !explicitTrigger) {
+    return { success: false, message: "تقارير النشاط الأسبوعي معطلة في الإعدادات" };
+  }
+
+  const channel = await resolveAdminTargetChannel("activity");
+  if (!channel) {
+    return { success: false, message: "لم يتم العثور على القناة المخصصة لإرسال التقرير الأسبوعي" };
+  }
+
+  const metrics = getUserActivityMetrics();
+  const now = new Date();
+  const dateFormatted = now.toLocaleDateString("ar-SA", { dateStyle: "full" });
+  const timeFormatted = now.toLocaleTimeString("ar-SA", { timeStyle: "medium" });
+
+  const activeRateWeek = metrics.totalUsers > 0 
+    ? Math.round((metrics.activeThisWeek / metrics.totalUsers) * 100) 
+    : 0;
+
+  let weeklyChampionsSummary = "لا توجد عمليات مسجلة خلال هذا الأسبوع.";
+  if (metrics.topActiveUsersWeek && metrics.topActiveUsersWeek.length > 0) {
+    weeklyChampionsSummary = metrics.topActiveUsersWeek
+      .map((u: any, idx: number) => {
+        const medal = idx === 0 ? "👑" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : "✨";
+        return `${medal} **${u.displayName || 'مستخدم'}**: **${u.txCount}** عمليات (${Math.round(u.totalAmount).toLocaleString()} ر.س)`;
+      })
+      .join("\n");
+  } else if (metrics.activeUsersListWeek.length > 0) {
+    weeklyChampionsSummary = metrics.activeUsersListWeek
+      .slice(0, 10)
+      .map((u: any) => `✨ **${u.name}** (نشاط وتصفح مستمر)`)
+      .join("\n");
+  }
+
+  let retentionAlertsSummary = "🎉 أداء استثنائي! كافة المستخدمين تفاعلوا مع الموقع خلال الأسبوع.";
+  const longAbsentUsers = metrics.inactiveListAlert.filter((u: any) => u.severity === 'danger' || u.severity === 'dormant');
+  if (longAbsentUsers.length > 0) {
+    retentionAlertsSummary = longAbsentUsers
+      .slice(0, 10)
+      .map((u: any) => {
+        if (u.days === -1) {
+          return `❄️ **${u.name}**: حساب خامل (لم يسجل نشاطاً حديثاً)`;
+        }
+        return `🛑 **${u.name}**: متغيب منذ **${u.days}** يوماً`;
+      })
+      .join("\n");
+    if (longAbsentUsers.length > 10) {
+      retentionAlertsSummary += `\n... و ${longAbsentUsers.length - 10} مستخدمين متغيبين آخرين.`;
+    }
+  }
+
+  const embed = new EmbedBuilder()
+    .setColor(0x7C3AED)
+    .setTitle("📅 التقرير الأسبوعي الشامل لنشاط المنصة وتفاعل المستخدمين (Weekly Report)")
+    .setDescription(
+      explicitTrigger
+        ? "⚡ **تم إنشاء وإرسال التقرير الأسبوعي الشامل بطلب فوري من لوحة الإدارة.**"
+        : "🔄 **التقرير الأسبوعي الشامل لمراقبة مؤشرات النمو ومعدل النشاط والبقاء (Retention).**"
+    )
+    .addFields(
+      { name: "👥 إجمالي المسجلين", value: `${metrics.totalUsers} مستخدم`, inline: true },
+      { name: "✨ المتفاعلون هذا الأسبوع", value: `**${metrics.activeThisWeek}** مستخدم (${activeRateWeek}%)`, inline: true },
+      { name: "🆕 أعضاء جدد هذا الأسبوع", value: `${metrics.newUsersThisWeek} عضو جديد`, inline: true },
+      { name: "📈 إجمالي العمليات بالأسبوع", value: `${metrics.weekTransactionsCount} عملية (${metrics.weekTransactionsVolume.toLocaleString()} ر.س)`, inline: true },
+      { name: "⚠️ غياب متوسط (7 - 14 يوماً)", value: `${metrics.inactive7to14Days} مستخدم`, inline: true },
+      { name: "🛑 انقطاع تام (+14 يوماً)", value: `${metrics.inactiveOver14Days} مستخدم`, inline: true },
+      { name: "🏆 قائمة نجوم الأسبوع (الأكثر نشاطاً وتسجيلاً)", value: weeklyChampionsSummary, inline: false },
+      { name: "📋 قائمة المتغيبين (تستدعي إعادة التفاعل والتواصل)", value: retentionAlertsSummary, inline: false },
+      { name: "📅 الفترة المنتهية في", value: `${dateFormatted} - ${timeFormatted}`, inline: false }
+    )
+    .setFooter({ text: "مصاريفي - تقرير الأداء ومعدل البقاء الأسبوعي" })
+    .setTimestamp();
+
+  await channel.send({ embeds: [embed] });
+
+  setSystemSetting("discord_last_weekly_activity_at", now.toISOString());
+
+  const channelDisplayName = channel.guild ? `${channel.guild.name} (#${channel.name})` : `#${channel.name}`;
+  return {
+    success: true,
+    message: `تم إرسال التقرير الأسبوعي بنجاح إلى ديسكورد: ${channelDisplayName}`,
+    channelName: channel.name,
+  };
+}
+
+export async function checkAndRunScheduledActivityLogs() {
+  try {
+    if (!discordClient || !isBotReady) return;
+    const targetId = getSystemSetting("discord_admin_target_id", process.env.DISCORD_ADMIN_CHANNEL_ID || process.env.DISCORD_GUILD_ID || "").trim();
+    if (!targetId) return;
+
+    const now = Date.now();
+
+    // 1. Check daily activity report (every 24 hours)
+    const dailyEnabled = getSystemSetting("discord_daily_activity_enabled", "1") !== "0";
+    if (dailyEnabled) {
+      const lastDailyStr = getSystemSetting("discord_last_daily_activity_at", "");
+      if (!lastDailyStr) {
+        await sendDailyUserActivityDiscord(false);
+      } else {
+        const lastDailyTime = new Date(lastDailyStr).getTime();
+        if (now - lastDailyTime >= 24 * 60 * 60 * 1000) {
+          await sendDailyUserActivityDiscord(false);
+        }
+      }
+    }
+
+    // 2. Check weekly activity report (every 7 days)
+    const weeklyEnabled = getSystemSetting("discord_weekly_activity_enabled", "1") !== "0";
+    if (weeklyEnabled) {
+      const lastWeeklyStr = getSystemSetting("discord_last_weekly_activity_at", "");
+      if (lastWeeklyStr) {
+        const lastWeeklyTime = new Date(lastWeeklyStr).getTime();
+        if (now - lastWeeklyTime >= 7 * 24 * 60 * 60 * 1000) {
+          await sendWeeklyUserActivityDiscord(false);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[Discord Bot] Scheduled activity check error:", err);
+  }
+}
+
 export async function getDiscordAdminSettings() {
   const targetId = getSystemSetting("discord_admin_target_id", process.env.DISCORD_ADMIN_CHANNEL_ID || process.env.DISCORD_GUILD_ID || "");
   const logsEnabled = getSystemSetting("discord_admin_logs_enabled", "1") !== "0";
   const backupEnabled = getSystemSetting("discord_daily_backup_enabled", "1") !== "0";
   const lastBackupAt = getSystemSetting("discord_last_backup_at", "");
+  const dailyActivityEnabled = getSystemSetting("discord_daily_activity_enabled", "1") !== "0";
+  const weeklyActivityEnabled = getSystemSetting("discord_weekly_activity_enabled", "1") !== "0";
+  const lastDailyActivityAt = getSystemSetting("discord_last_daily_activity_at", "");
+  const lastWeeklyActivityAt = getSystemSetting("discord_last_weekly_activity_at", "");
 
   let targetName = "";
   let serverName = "";
@@ -840,6 +1240,10 @@ export async function getDiscordAdminSettings() {
     logsEnabled,
     backupEnabled,
     lastBackupAt: lastBackupAt || undefined,
+    dailyActivityEnabled,
+    weeklyActivityEnabled,
+    lastDailyActivityAt: lastDailyActivityAt || undefined,
+    lastWeeklyActivityAt: lastWeeklyActivityAt || undefined,
     botOnline: isBotReady,
     targetName: targetName || undefined,
     serverName: serverName || undefined,
@@ -852,6 +1256,8 @@ export async function saveDiscordAdminSettings(settings: {
   targetId?: string;
   logsEnabled?: boolean;
   backupEnabled?: boolean;
+  dailyActivityEnabled?: boolean;
+  weeklyActivityEnabled?: boolean;
 }) {
   if (settings.targetId !== undefined) {
     const cleanId = settings.targetId.trim();
@@ -869,5 +1275,11 @@ export async function saveDiscordAdminSettings(settings: {
   }
   if (settings.backupEnabled !== undefined) {
     setSystemSetting("discord_daily_backup_enabled", settings.backupEnabled ? "1" : "0");
+  }
+  if (settings.dailyActivityEnabled !== undefined) {
+    setSystemSetting("discord_daily_activity_enabled", settings.dailyActivityEnabled ? "1" : "0");
+  }
+  if (settings.weeklyActivityEnabled !== undefined) {
+    setSystemSetting("discord_weekly_activity_enabled", settings.weeklyActivityEnabled ? "1" : "0");
   }
 }

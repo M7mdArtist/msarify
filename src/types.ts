@@ -69,6 +69,7 @@ export interface UserProfile {
   savingsFund?: number;
   hasSeenTutorial?: boolean;
   isAdmin?: boolean;
+  aiAccess?: boolean;
   siriToken?: string;
   theme?: 'dark' | 'light';
   language?: 'ar' | 'en';
@@ -109,6 +110,28 @@ export interface DiscordAdminSettings {
   serverName?: string;
   categoryName?: string;
   channels?: DiscordAdminChannelInfo[];
+  dailyActivityEnabled?: boolean;
+  weeklyActivityEnabled?: boolean;
+  lastDailyActivityAt?: string;
+  lastWeeklyActivityAt?: string;
+}
+
+export interface UserActivityStats {
+  totalUsers: number;
+  activeToday: number;
+  activeThisWeek: number;
+  inactive3to7Days: number;
+  inactive7to14Days: number;
+  inactiveOver14Days: number;
+  newUsersThisWeek: number;
+  todayTransactionsCount: number;
+  todayTransactionsVolume: number;
+  weekTransactionsCount: number;
+  weekTransactionsVolume: number;
+  lastDailyReportAt?: string;
+  lastWeeklyReportAt?: string;
+  dailyEnabled: boolean;
+  weeklyEnabled: boolean;
 }
 
 export interface AppNotification {

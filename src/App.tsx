@@ -52,7 +52,6 @@ import {
   ExternalLink,
   Database
 } from 'lucide-react';
-import { GoogleGenAI, Type } from "@google/genai";
 import { motion, AnimatePresence } from 'motion/react';
 
 const convertArabicNumerals = (str: string) => {
@@ -98,7 +97,8 @@ import {
   Snapshot,
   AppNotification,
   DiscordBotStatus,
-  DiscordAdminSettings
+  DiscordAdminSettings,
+  UserActivityStats
 } from './types';
 import { 
   subMonths, 
@@ -1756,61 +1756,87 @@ export default function App() {
             </div>
 
             {/* Siri Card */}
-            <section className="bg-gradient-to-br from-indigo-600 to-violet-700 rounded-[3rem] p-8 space-y-6 relative overflow-hidden group shadow-2xl shadow-indigo-500/20 active:scale-[0.98] transition-transform">
-              <div className="absolute top-0 right-0 w-64 h-64 bg-white/10 rounded-full blur-[80px] -translate-y-20 translate-x-20 pointer-events-none"></div>
-              <div className="flex items-center gap-4 relative z-10">
-                <div className="w-14 h-14 bg-white/20 backdrop-blur-md rounded-[1.5rem] flex items-center justify-center text-white border border-white/20">
-                  <Smartphone size={28} />
-                </div>
-                <div className="flex-1">
-                  <h4 className="font-black text-white text-lg tracking-tighter italic leading-tight">{t.siri}</h4>
-                  <p className="text-[10px] text-white/50 font-black uppercase tracking-[0.2em]">{t.siri_desc}</p>
-                </div>
-              </div>
-
-              <div className="p-6 bg-black/20 backdrop-blur-3xl rounded-[2rem] border border-white/10 space-y-4 relative z-10 shadow-inner">
-                <p className="text-[9px] text-white/40 font-black uppercase tracking-[0.3em] text-center">{t.siri_key}</p>
-                <div className="flex items-center gap-3">
-                  <div className="flex-1 bg-black/20 py-4 px-4 rounded-xl text-center font-mono text-[10px] text-indigo-200 border border-white/5 truncate">
-                    {user?.siriToken || t.no_key}
+            {(() => {
+              const hasAiAccess = Boolean(user?.isAdmin || user?.aiAccess);
+              return (
+                <section className="bg-gradient-to-br from-indigo-600 to-violet-700 rounded-[3rem] p-8 space-y-6 relative overflow-hidden group shadow-2xl shadow-indigo-500/20 active:scale-[0.98] transition-transform">
+                  <div className="absolute top-0 right-0 w-64 h-64 bg-white/10 rounded-full blur-[80px] -translate-y-20 translate-x-20 pointer-events-none"></div>
+                  <div className="flex items-center gap-4 relative z-10">
+                    <div className="w-14 h-14 bg-white/20 backdrop-blur-md rounded-[1.5rem] flex items-center justify-center text-white border border-white/20">
+                      <Smartphone size={28} />
+                    </div>
+                    <div className="flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h4 className="font-black text-white text-lg tracking-tighter italic leading-tight">{t.siri}</h4>
+                        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-widest border ${hasAiAccess ? 'bg-emerald-400/20 text-emerald-100 border-emerald-300/30' : 'bg-black/30 text-white/70 border-white/15'}`}>
+                          {hasAiAccess ? <Bot size={10} /> : <Lock size={10} />}
+                          {hasAiAccess ? t.ai_access_badge : t.ai_access_locked}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-white/50 font-black uppercase tracking-[0.2em]">{t.siri_desc}</p>
+                    </div>
                   </div>
-                  {user?.siriToken && (
-                    <motion.button 
-                      whileTap={{ scale: 0.9 }}
-                      onClick={() => {
-                        navigator.clipboard.writeText(user.siriToken);
-                        alert(t.copy_success);
-                      }}
-                      className="w-12 h-12 bg-white text-zinc-950 rounded-xl flex items-center justify-center shadow-2xl"
-                    >
-                      <CreditCard size={18} />
-                    </motion.button>
-                  )}
-                </div>
-              </div>
 
-              <motion.button 
-                whileHover={{ y: -2 }}
-                whileTap={{ scale: 0.98 }}
-                onClick={async () => {
-                  try {
-                    const res = await fetch('/api/user/siri-token', {
-                      method: 'POST',
-                      headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-                    });
-                    const data = await res.json();
-                    if (data.siriToken) {
-                      setUser({ ...user, siriToken: data.siriToken });
-                    }
-                  } catch (err) {
-                    console.error(err);
-                  }
-                }}
-                className="w-full py-5 bg-white text-indigo-600 font-black rounded-[2rem] shadow-2xl relative z-10 transition-all text-sm italic tracking-tight"
-              >
-                {user?.siriToken ? t.renew_key : t.generate_key}
-              </motion.button>
-            </section>
+                  {!hasAiAccess ? (
+                    <div className="p-6 bg-black/25 backdrop-blur-3xl rounded-[2rem] border border-white/10 space-y-3 relative z-10 text-center">
+                      <div className="w-11 h-11 mx-auto rounded-2xl bg-white/10 flex items-center justify-center text-white/80">
+                        <Lock size={20} />
+                      </div>
+                      <p className="text-xs font-bold text-white/85 leading-relaxed">{t.ai_access_denied_msg}</p>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="p-6 bg-black/20 backdrop-blur-3xl rounded-[2rem] border border-white/10 space-y-4 relative z-10 shadow-inner">
+                        <p className="text-[9px] text-white/40 font-black uppercase tracking-[0.3em] text-center">{t.siri_key}</p>
+                        <div className="flex items-center gap-3">
+                          <div className="flex-1 bg-black/20 py-4 px-4 rounded-xl text-center font-mono text-[10px] text-indigo-200 border border-white/5 truncate">
+                            {user?.siriToken || t.no_key}
+                          </div>
+                          {user?.siriToken && (
+                            <motion.button 
+                              whileTap={{ scale: 0.9 }}
+                              onClick={() => {
+                                navigator.clipboard.writeText(user.siriToken);
+                                alert(t.copy_success);
+                              }}
+                              className="w-12 h-12 bg-white text-zinc-950 rounded-xl flex items-center justify-center shadow-2xl"
+                            >
+                              <CreditCard size={18} />
+                            </motion.button>
+                          )}
+                        </div>
+                      </div>
+
+                      <motion.button 
+                        whileHover={{ y: -2 }}
+                        whileTap={{ scale: 0.98 }}
+                        onClick={async () => {
+                          try {
+                            const res = await fetch('/api/user/siri-token', {
+                              method: 'POST',
+                              headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
+                            });
+                            const data = await res.json();
+                            if (!res.ok) {
+                              alert(data.error || t.ai_access_denied_msg);
+                              return;
+                            }
+                            if (data.siriToken) {
+                              setUser({ ...user, siriToken: data.siriToken });
+                            }
+                          } catch (err) {
+                            console.error(err);
+                          }
+                        }}
+                        className="w-full py-5 bg-white text-indigo-600 font-black rounded-[2rem] shadow-2xl relative z-10 transition-all text-sm italic tracking-tight"
+                      >
+                        {user?.siriToken ? t.renew_key : t.generate_key}
+                      </motion.button>
+                    </>
+                  )}
+                </section>
+              );
+            })()}
 
             {/* Discord Bot Notification Section */}
             <section className="bg-gradient-to-br from-[#5865F2]/10 via-zinc-100 to-indigo-500/5 dark:from-[#5865F2]/15 dark:via-white/[0.02] dark:to-indigo-500/10 backdrop-blur-3xl rounded-[3rem] border border-[#5865F2]/25 dark:border-[#5865F2]/30 p-8 space-y-6 relative overflow-hidden group shadow-lg shadow-[#5865F2]/5">
@@ -2538,23 +2564,32 @@ function InstallGuideModal({ user, onClose, t }: { user: any, onClose: () => voi
           {activeTab === 'siri' && (
             <div className="bg-indigo-600 rounded-[2.5rem] p-8 space-y-6 text-white relative overflow-hidden shadow-2xl shadow-indigo-500/20">
                <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full blur-[60px] -translate-y-10 translate-x-10 pointer-events-none"></div>
-               <div className="relative z-10 flex items-center justify-between">
-                  <div className="space-y-1">
-                    <p className="text-xs font-black uppercase tracking-widest opacity-60">{t.siri_key}</p>
-                    <p className="font-mono text-xl font-bold tracking-widest">{user?.siriToken || '••••••••'}</p>
-                  </div>
-                  <button 
-                    onClick={() => {
-                       if (user?.siriToken) {
-                         navigator.clipboard.writeText(user.siriToken);
-                         alert(t.copy_success);
-                       }
-                    }}
-                    className="w-12 h-12 bg-white/20 backdrop-blur-md rounded-2xl flex items-center justify-center border border-white/20 font-bold"
-                  >
-                    <CreditCard size={20} />
-                  </button>
-               </div>
+               {(user?.isAdmin || user?.aiAccess) ? (
+                 <div className="relative z-10 flex items-center justify-between">
+                    <div className="space-y-1">
+                      <p className="text-xs font-black uppercase tracking-widest opacity-60">{t.siri_key}</p>
+                      <p className="font-mono text-xl font-bold tracking-widest">{user?.siriToken || '••••••••'}</p>
+                    </div>
+                    <button 
+                      onClick={() => {
+                         if (user?.siriToken) {
+                           navigator.clipboard.writeText(user.siriToken);
+                           alert(t.copy_success);
+                         }
+                      }}
+                      className="w-12 h-12 bg-white/20 backdrop-blur-md rounded-2xl flex items-center justify-center border border-white/20 font-bold"
+                    >
+                      <CreditCard size={20} />
+                    </button>
+                 </div>
+               ) : (
+                 <div className="relative z-10 flex items-center gap-3">
+                   <div className="w-11 h-11 bg-white/15 rounded-2xl flex items-center justify-center shrink-0">
+                     <Lock size={20} />
+                   </div>
+                   <p className="text-xs font-bold leading-relaxed text-white/90">{t.ai_access_denied_msg}</p>
+                 </div>
+               )}
             </div>
           )}
 
@@ -3396,19 +3431,25 @@ function AdminPanel({ onClose, language, t }: { onClose: () => void, language: s
 
   // Discord Admin & Backup state
   const [discordSettings, setDiscordSettings] = useState<DiscordAdminSettings | null>(null);
+  const [activityStats, setActivityStats] = useState<UserActivityStats | null>(null);
   const [discordTarget, setDiscordTarget] = useState('');
   const [discordLogsEnabled, setDiscordLogsEnabled] = useState(true);
   const [discordBackupEnabled, setDiscordBackupEnabled] = useState(true);
+  const [discordDailyActivityEnabled, setDiscordDailyActivityEnabled] = useState(true);
+  const [discordWeeklyActivityEnabled, setDiscordWeeklyActivityEnabled] = useState(true);
   const [loadingDiscord, setLoadingDiscord] = useState(false);
   const [savingDiscord, setSavingDiscord] = useState(false);
   const [testingDiscord, setTestingDiscord] = useState(false);
   const [backingUpDiscord, setBackingUpDiscord] = useState(false);
+  const [sendingDailyActivity, setSendingDailyActivity] = useState(false);
+  const [sendingWeeklyActivity, setSendingWeeklyActivity] = useState(false);
   const [settingUpChannels, setSettingUpChannels] = useState(false);
   const [discordFeedback, setDiscordFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   useEffect(() => {
     loadUsers();
     loadDiscordSettings();
+    loadActivityStats();
   }, []);
 
   const loadUsers = async () => {
@@ -3423,6 +3464,17 @@ function AdminPanel({ onClose, language, t }: { onClose: () => void, language: s
     }
   };
 
+  const loadActivityStats = async () => {
+    try {
+      const stats = await api.getUserActivityStats();
+      setActivityStats(stats);
+      if (stats.dailyEnabled !== undefined) setDiscordDailyActivityEnabled(Boolean(stats.dailyEnabled));
+      if (stats.weeklyEnabled !== undefined) setDiscordWeeklyActivityEnabled(Boolean(stats.weeklyEnabled));
+    } catch (err) {
+      console.warn("Failed to load user activity stats:", err);
+    }
+  };
+
   const loadDiscordSettings = async () => {
     setLoadingDiscord(true);
     try {
@@ -3431,6 +3483,8 @@ function AdminPanel({ onClose, language, t }: { onClose: () => void, language: s
       setDiscordTarget(data.targetId || '');
       setDiscordLogsEnabled(Boolean(data.logsEnabled));
       setDiscordBackupEnabled(Boolean(data.backupEnabled));
+      if (data.dailyActivityEnabled !== undefined) setDiscordDailyActivityEnabled(Boolean(data.dailyActivityEnabled));
+      if (data.weeklyActivityEnabled !== undefined) setDiscordWeeklyActivityEnabled(Boolean(data.weeklyActivityEnabled));
     } catch (err) {
       console.error("Failed to load discord settings:", err);
     } finally {
@@ -3460,12 +3514,15 @@ function AdminPanel({ onClose, language, t }: { onClose: () => void, language: s
       await api.saveDiscordAdminSettings({
         targetId: discordTarget.trim(),
         logsEnabled: discordLogsEnabled,
-        backupEnabled: discordBackupEnabled
+        backupEnabled: discordBackupEnabled,
+        dailyActivityEnabled: discordDailyActivityEnabled,
+        weeklyActivityEnabled: discordWeeklyActivityEnabled,
       });
       await loadDiscordSettings();
+      await loadActivityStats();
       setDiscordFeedback({ 
         type: 'success', 
-        message: language === 'ar' ? 'تم حفظ إعدادات ديسكورد وتهيئة الرومات بنجاح!' : (t.discord_settings_saved || 'Discord settings saved successfully') 
+        message: language === 'ar' ? 'تم حفظ إعدادات ديسكورد والتقارير بنجاح!' : (t.discord_settings_saved || 'Discord settings saved successfully') 
       });
     } catch (err: any) {
       setDiscordFeedback({ type: 'error', message: err.message || 'فشل حفظ الإعدادات' });
@@ -3540,6 +3597,50 @@ function AdminPanel({ onClose, language, t }: { onClose: () => void, language: s
       setDiscordFeedback({ type: 'error', message: err.message || 'فشل إرسال النسخة الاحتياطية. تأكد من صلاحيات البوت وحجم الملف' });
     } finally {
       setBackingUpDiscord(false);
+    }
+  };
+
+  const handleSendDailyActivity = async () => {
+    if (!discordTarget.trim()) {
+      setDiscordFeedback({ 
+        type: 'error', 
+        message: language === 'ar' ? 'يرجى إدخال معرف السيرفر أو الروم أولاً وحفظ الإعدادات' : 'Please specify a Discord Server ID or Channel ID first and save settings' 
+      });
+      return;
+    }
+    setSendingDailyActivity(true);
+    setDiscordFeedback(null);
+    try {
+      const res = await api.sendDiscordActivityReport('daily');
+      setDiscordFeedback({ type: 'success', message: res.message || 'تم إرسال تقرير النشاط اليومي إلى ديسكورد بنجاح!' });
+      await loadActivityStats();
+      await loadDiscordSettings();
+    } catch (err: any) {
+      setDiscordFeedback({ type: 'error', message: err.message || 'فشل إرسال تقرير النشاط اليومي' });
+    } finally {
+      setSendingDailyActivity(false);
+    }
+  };
+
+  const handleSendWeeklyActivity = async () => {
+    if (!discordTarget.trim()) {
+      setDiscordFeedback({ 
+        type: 'error', 
+        message: language === 'ar' ? 'يرجى إدخال معرف السيرفر أو الروم أولاً وحفظ الإعدادات' : 'Please specify a Discord Server ID or Channel ID first and save settings' 
+      });
+      return;
+    }
+    setSendingWeeklyActivity(true);
+    setDiscordFeedback(null);
+    try {
+      const res = await api.sendDiscordActivityReport('weekly');
+      setDiscordFeedback({ type: 'success', message: res.message || 'تم إرسال التقرير الأسبوعي إلى ديسكورد بنجاح!' });
+      await loadActivityStats();
+      await loadDiscordSettings();
+    } catch (err: any) {
+      setDiscordFeedback({ type: 'error', message: err.message || 'فشل إرسال التقرير الأسبوعي' });
+    } finally {
+      setSendingWeeklyActivity(false);
     }
   };
 
@@ -3635,25 +3736,57 @@ function AdminPanel({ onClose, language, t }: { onClose: () => void, language: s
                 ) : (
                   users.map(u => (
                     <div key={u.id} className="p-5 bg-zinc-50/50 dark:bg-zinc-950/50 rounded-2xl border border-black/5 dark:border-white/5 space-y-4 hover:border-blue-500/30 transition-all group">
-                      <div className="flex justify-between items-start">
+                      <div className="flex justify-between items-start gap-3">
                         <div className="space-y-1">
                           <p className="font-black text-zinc-900 dark:text-white uppercase italic tracking-tighter">{u.displayName}</p>
                           <p className="text-[11px] text-zinc-400 dark:text-zinc-500 font-black italic">{u.email}</p>
                         </div>
-                        {u.isAdmin ? (
-                          <div className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-500 px-3 py-1 rounded-lg text-[10px] font-black border border-emerald-500/20 flex items-center gap-1.5 shadow-sm italic uppercase">
-                            <Shield size={10} />
-                            {t.admin_tag || 'ADMIN'}
+                        <div className="flex flex-col items-end gap-1.5">
+                          {u.isAdmin ? (
+                            <div className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-500 px-3 py-1 rounded-lg text-[10px] font-black border border-emerald-500/20 flex items-center gap-1.5 shadow-sm italic uppercase">
+                              <Shield size={10} />
+                              {t.admin_tag || 'ADMIN'}
+                            </div>
+                          ) : (
+                            <div className="bg-zinc-100 dark:bg-zinc-800 text-zinc-400 dark:text-zinc-500 px-3 py-1 rounded-lg text-[10px] font-black flex items-center gap-1.5 italic uppercase">
+                              <UserIcon size={10} />
+                              {t.standard_user}
+                            </div>
+                          )}
+                          <div className={`px-2.5 py-1 rounded-lg text-[9px] font-black border flex items-center gap-1 uppercase ${
+                            (u.isAdmin || u.aiAccess)
+                              ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20'
+                              : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-400 dark:text-zinc-500 border-black/5 dark:border-white/5'
+                          }`}>
+                            {(u.isAdmin || u.aiAccess) ? <Bot size={10} /> : <Lock size={10} />}
+                            {(u.isAdmin || u.aiAccess) ? t.ai_access_badge : t.ai_access_locked}
                           </div>
-                        ) : (
-                          <div className="bg-zinc-100 dark:bg-zinc-800 text-zinc-400 dark:text-zinc-500 px-3 py-1 rounded-lg text-[10px] font-black flex items-center gap-1.5 italic uppercase">
-                            <UserIcon size={10} />
-                            {t.standard_user}
-                          </div>
-                        )}
+                        </div>
                       </div>
                       
-                      <div className="flex gap-2.5">
+                      <div className="flex flex-wrap gap-2.5">
+                        {!u.isAdmin && (
+                          <button
+                            onClick={async () => {
+                              try {
+                                const nextState = !u.aiAccess;
+                                await api.setUserAiAccess(u.id, nextState);
+                                await loadUsers();
+                                alert(nextState ? t.ai_access_granted_alert : t.ai_access_revoked_alert);
+                              } catch (e: any) {
+                                alert(e.message || 'Error');
+                              }
+                            }}
+                            className={`flex-1 py-2.5 px-3 rounded-xl text-[10px] font-black border transition-all active:scale-95 italic uppercase tracking-wider flex items-center justify-center gap-1.5 ${
+                              u.aiAccess
+                                ? 'bg-amber-500/10 border-amber-500/20 text-amber-600 dark:text-amber-400 hover:bg-amber-500 hover:text-white'
+                                : 'bg-indigo-500/10 border-indigo-500/20 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-600 hover:text-white'
+                            }`}
+                          >
+                            {u.aiAccess ? <Lock size={12} /> : <Bot size={12} />}
+                            {u.aiAccess ? t.revoke_ai_access : t.grant_ai_access}
+                          </button>
+                        )}
                         <button 
                           onClick={async () => {
                             const pass = prompt(`${t.confirm_password_reset} (${u.displayName}):`);
@@ -3668,7 +3801,7 @@ function AdminPanel({ onClose, language, t }: { onClose: () => void, language: s
                               alert(t.password_min_length);
                             }
                           }}
-                          className="flex-1 py-2.5 bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/5 rounded-xl text-[10px] font-black text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white dark:hover:bg-blue-400 dark:hover:text-white transition-all active:scale-95 italic uppercase tracking-widest"
+                          className="flex-1 py-2.5 px-3 bg-white dark:bg-zinc-900 border border-black/5 dark:border-white/5 rounded-xl text-[10px] font-black text-blue-600 dark:text-blue-400 hover:bg-blue-600 hover:text-white dark:hover:bg-blue-400 dark:hover:text-white transition-all active:scale-95 italic uppercase tracking-widest"
                         >
                           {t.reset_password}
                         </button>
@@ -3817,6 +3950,10 @@ function AdminPanel({ onClose, language, t }: { onClose: () => void, language: s
                         <span className="text-[10px] text-zinc-400 font-medium">{language === 'ar' ? '👥 تسجيل المستخدمين' : '👥 User Signups'}</span>
                       </div>
                       <div className="p-2.5 bg-white/90 dark:bg-zinc-900/90 rounded-xl border border-black/5 dark:border-white/5 flex items-center justify-between text-xs">
+                        <span className="font-mono font-bold text-sky-600 dark:text-sky-400">#msarify-activity</span>
+                        <span className="text-[10px] text-zinc-400 font-medium">{language === 'ar' ? '📊 تقارير النشاط والتفاعل' : '📊 Activity Reports'}</span>
+                      </div>
+                      <div className="p-2.5 bg-white/90 dark:bg-zinc-900/90 rounded-xl border border-black/5 dark:border-white/5 flex items-center justify-between text-xs">
                         <span className="font-mono font-bold text-rose-600 dark:text-rose-400">#msarify-security</span>
                         <span className="text-[10px] text-zinc-400 font-medium">{language === 'ar' ? '🔐 الأمان وكلمات المرور' : '🔐 Security & Passwords'}</span>
                       </div>
@@ -3824,7 +3961,7 @@ function AdminPanel({ onClose, language, t }: { onClose: () => void, language: s
                         <span className="font-mono font-bold text-amber-600 dark:text-amber-400">#msarify-broadcasts</span>
                         <span className="text-[10px] text-zinc-400 font-medium">{language === 'ar' ? '📢 التعاميم والإعلانات' : '📢 Broadcasts'}</span>
                       </div>
-                      <div className="p-2.5 bg-white/90 dark:bg-zinc-900/90 rounded-xl border border-black/5 dark:border-white/5 flex items-center justify-between text-xs sm:col-span-2">
+                      <div className="p-2.5 bg-white/90 dark:bg-zinc-900/90 rounded-xl border border-black/5 dark:border-white/5 flex items-center justify-between text-xs">
                         <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">#msarify-system</span>
                         <span className="text-[10px] text-zinc-400 font-medium">{language === 'ar' ? '⚡ حالة النظام وتشغيل السيرفر' : '⚡ System & Boots'}</span>
                       </div>
@@ -3904,16 +4041,117 @@ function AdminPanel({ onClose, language, t }: { onClose: () => void, language: s
                     <div className={`w-5 h-5 rounded-full bg-white transition-transform ${discordBackupEnabled ? (language === 'ar' ? '-translate-x-5' : 'translate-x-5') : 'translate-x-0'}`} />
                   </div>
                 </div>
+
+                {/* Daily User Activity Report Toggle */}
+                <div 
+                  onClick={() => setDiscordDailyActivityEnabled(!discordDailyActivityEnabled)}
+                  className="p-4 bg-zinc-50/80 dark:bg-zinc-950/80 rounded-2xl border border-black/5 dark:border-white/5 flex items-center justify-between cursor-pointer hover:border-sky-500/30 transition-all select-none"
+                >
+                  <div className="space-y-1">
+                    <p className="text-xs font-black text-zinc-900 dark:text-white uppercase tracking-tight flex items-center gap-1.5">
+                      <span className="text-sky-500">📊</span>
+                      <span>{t.discord_daily_activity_enable || 'إرسال تقرير النشاط والتفاعل اليومي (كل 24 ساعة)'}</span>
+                    </p>
+                    <p className="text-[10px] text-zinc-400 dark:text-zinc-500 font-bold">
+                      {language === 'ar' 
+                        ? 'إرسال ملخص بالمتفاعلين اليوم والمنقطعين من 3 إلى 7 أيام إلى #msarify-activity' 
+                        : 'Send daily summary of active users and 3-7 day inactive alerts to #msarify-activity'}
+                    </p>
+                  </div>
+                  <div className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${discordDailyActivityEnabled ? 'bg-sky-600' : 'bg-zinc-300 dark:bg-zinc-800'}`}>
+                    <div className={`w-5 h-5 rounded-full bg-white transition-transform ${discordDailyActivityEnabled ? (language === 'ar' ? '-translate-x-5' : 'translate-x-5') : 'translate-x-0'}`} />
+                  </div>
+                </div>
+
+                {/* Weekly User Activity Report Toggle */}
+                <div 
+                  onClick={() => setDiscordWeeklyActivityEnabled(!discordWeeklyActivityEnabled)}
+                  className="p-4 bg-zinc-50/80 dark:bg-zinc-950/80 rounded-2xl border border-black/5 dark:border-white/5 flex items-center justify-between cursor-pointer hover:border-purple-500/30 transition-all select-none"
+                >
+                  <div className="space-y-1">
+                    <p className="text-xs font-black text-zinc-900 dark:text-white uppercase tracking-tight flex items-center gap-1.5">
+                      <span className="text-purple-500">📅</span>
+                      <span>{t.discord_weekly_activity_enable || 'إرسال تقرير النشاط الأسبوعي الشامل (كل 7 أيام)'}</span>
+                    </p>
+                    <p className="text-[10px] text-zinc-400 dark:text-zinc-500 font-bold">
+                      {language === 'ar' 
+                        ? 'إرسال تقرير تفصيلي بأكثر المتفاعلين وقائمة المتغيبين لأكثر من أسبوعين إلى #msarify-activity' 
+                        : 'Send detailed breakdown of weekly top active users and absent users needing retention to #msarify-activity'}
+                    </p>
+                  </div>
+                  <div className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 ${discordWeeklyActivityEnabled ? 'bg-purple-600' : 'bg-zinc-300 dark:bg-zinc-800'}`}>
+                    <div className={`w-5 h-5 rounded-full bg-white transition-transform ${discordWeeklyActivityEnabled ? (language === 'ar' ? '-translate-x-5' : 'translate-x-5') : 'translate-x-0'}`} />
+                  </div>
+                </div>
               </div>
 
-              {/* Last Backup Info */}
-              <div className="p-4 bg-zinc-100/50 dark:bg-zinc-950/50 rounded-2xl border border-black/5 dark:border-white/5 flex items-center justify-between text-xs">
-                <span className="text-zinc-500 dark:text-zinc-400 font-bold">{t.discord_last_backup}:</span>
-                <span className="font-mono font-bold text-zinc-900 dark:text-white">
-                  {discordSettings?.lastBackupAt 
-                    ? new Date(discordSettings.lastBackupAt).toLocaleString(language === 'ar' ? 'ar-SA' : 'en-US') 
-                    : t.discord_never_backed_up}
-                </span>
+              {/* User Activity Live Stats Card */}
+              {activityStats && (
+                <div className="p-5 bg-sky-50/40 dark:bg-sky-950/20 rounded-2xl border border-sky-500/20 space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Users size={16} className="text-sky-600 dark:text-sky-400" />
+                      <span className="text-xs font-black text-zinc-800 dark:text-zinc-200">
+                        {t.discord_activity_title || 'إحصائيات تفاعل ونشاط المستخدمين'}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-bold text-zinc-400">
+                      {activityStats.totalUsers} {language === 'ar' ? 'إجمالي الأعضاء' : 'Total Members'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="p-3 bg-white/90 dark:bg-zinc-900/90 rounded-xl border border-black/5 dark:border-white/5 text-center space-y-1">
+                      <p className="text-[10px] text-zinc-400 font-bold">{t.users_active_today || 'المتفاعلون اليوم'}</p>
+                      <p className="text-base font-black text-sky-600 dark:text-sky-400">{activityStats.activeToday}</p>
+                    </div>
+
+                    <div className="p-3 bg-white/90 dark:bg-zinc-900/90 rounded-xl border border-black/5 dark:border-white/5 text-center space-y-1">
+                      <p className="text-[10px] text-zinc-400 font-bold">{t.users_active_week || 'نشط هذا الأسبوع'}</p>
+                      <p className="text-base font-black text-purple-600 dark:text-purple-400">{activityStats.activeThisWeek}</p>
+                    </div>
+
+                    <div className="p-3 bg-white/90 dark:bg-zinc-900/90 rounded-xl border border-black/5 dark:border-white/5 text-center space-y-1">
+                      <p className="text-[10px] text-zinc-400 font-bold">{t.users_inactive_3_to_7 || 'متغيب 3-7 أيام'}</p>
+                      <p className="text-base font-black text-amber-600 dark:text-amber-400">{activityStats.inactive3to7Days}</p>
+                    </div>
+
+                    <div className="p-3 bg-white/90 dark:bg-zinc-900/90 rounded-xl border border-black/5 dark:border-white/5 text-center space-y-1">
+                      <p className="text-[10px] text-zinc-400 font-bold">{t.users_inactive_over_14 || 'متغيب +14 يوماً'}</p>
+                      <p className="text-base font-black text-rose-600 dark:text-rose-400">{activityStats.inactiveOver14Days}</p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Status Timestamps Info */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                <div className="p-3 bg-zinc-100/60 dark:bg-zinc-950/60 rounded-xl border border-black/5 dark:border-white/5 space-y-1">
+                  <span className="text-zinc-500 dark:text-zinc-400 font-bold block">{t.discord_last_backup}:</span>
+                  <span className="font-mono font-bold text-zinc-900 dark:text-white block truncate">
+                    {discordSettings?.lastBackupAt 
+                      ? new Date(discordSettings.lastBackupAt).toLocaleString(language === 'ar' ? 'ar-SA' : 'en-US') 
+                      : (t.discord_never_backed_up || 'لم يتم بعد')}
+                  </span>
+                </div>
+
+                <div className="p-3 bg-zinc-100/60 dark:bg-zinc-950/60 rounded-xl border border-black/5 dark:border-white/5 space-y-1">
+                  <span className="text-zinc-500 dark:text-zinc-400 font-bold block">{t.discord_last_daily_report || 'آخر تقرير يومي'}:</span>
+                  <span className="font-mono font-bold text-sky-600 dark:text-sky-400 block truncate">
+                    {discordSettings?.lastDailyActivityAt 
+                      ? new Date(discordSettings.lastDailyActivityAt).toLocaleString(language === 'ar' ? 'ar-SA' : 'en-US') 
+                      : (t.discord_never_reported || 'لم يتم بعد')}
+                  </span>
+                </div>
+
+                <div className="p-3 bg-zinc-100/60 dark:bg-zinc-950/60 rounded-xl border border-black/5 dark:border-white/5 space-y-1">
+                  <span className="text-zinc-500 dark:text-zinc-400 font-bold block">{t.discord_last_weekly_report || 'آخر تقرير أسبوعي'}:</span>
+                  <span className="font-mono font-bold text-purple-600 dark:text-purple-400 block truncate">
+                    {discordSettings?.lastWeeklyActivityAt 
+                      ? new Date(discordSettings.lastWeeklyActivityAt).toLocaleString(language === 'ar' ? 'ar-SA' : 'en-US') 
+                      : (t.discord_never_reported || 'لم يتم بعد')}
+                  </span>
+                </div>
               </div>
 
               {/* Action Buttons */}
@@ -3945,6 +4183,24 @@ function AdminPanel({ onClose, language, t }: { onClose: () => void, language: s
                     <Database size={14} />
                     <span>{backingUpDiscord ? t.loading_dots : t.discord_backup_now}</span>
                   </button>
+
+                  <button
+                    onClick={handleSendDailyActivity}
+                    disabled={sendingDailyActivity || !discordTarget}
+                    className="py-3 bg-sky-600/10 hover:bg-sky-600/20 border border-sky-600/20 text-sky-600 dark:text-sky-400 font-black rounded-xl active:scale-95 transition-all disabled:opacity-40 text-[11px] uppercase tracking-wider flex items-center justify-center gap-2"
+                  >
+                    <span>📊</span>
+                    <span>{sendingDailyActivity ? t.loading_dots : (t.discord_daily_activity_now || 'تقرير اليوم الآن')}</span>
+                  </button>
+
+                  <button
+                    onClick={handleSendWeeklyActivity}
+                    disabled={sendingWeeklyActivity || !discordTarget}
+                    className="py-3 bg-purple-600/10 hover:bg-purple-600/20 border border-purple-600/20 text-purple-600 dark:text-purple-400 font-black rounded-xl active:scale-95 transition-all disabled:opacity-40 text-[11px] uppercase tracking-wider flex items-center justify-center gap-2"
+                  >
+                    <span>📅</span>
+                    <span>{sendingWeeklyActivity ? t.loading_dots : (t.discord_weekly_activity_now || 'تقرير الأسبوع الآن')}</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -3968,8 +4224,11 @@ function QuickAddModal({ user, onClose, onAdd, appCurrency, t, language, privacy
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [aiAccessNotice, setAiAccessNotice] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
+  const [previewMimeType, setPreviewMimeType] = useState<string>('image/jpeg');
 
+  const hasAiAccess = Boolean(user?.isAdmin || user?.aiAccess);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   
   // Converter states
@@ -4018,97 +4277,43 @@ function QuickAddModal({ user, onClose, onAdd, appCurrency, t, language, privacy
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!hasAiAccess) {
+      setAiAccessNotice(true);
+      e.target.value = '';
+      return;
+    }
+
+    const mimeType = file.type && ['image/jpeg', 'image/png', 'image/webp'].includes(file.type)
+      ? file.type
+      : 'image/jpeg';
 
     const reader = new FileReader();
     reader.onloadend = () => {
       const base64 = reader.result as string;
+      setPreviewMimeType(mimeType);
       setPreviewImage(base64);
-      analyzeReceipt(base64);
+      analyzeReceipt(base64, mimeType);
     };
     reader.readAsDataURL(file);
   };
 
-  const analyzeReceipt = async (base64Image: string) => {
+  const analyzeReceipt = async (base64Image: string, mimeType: string = previewMimeType) => {
+    if (!hasAiAccess) {
+      setAnalysisError(t.ai_access_denied_msg);
+      return;
+    }
     setIsAnalyzing(true);
     setAnalysisError(null);
+    setAiAccessNotice(false);
     try {
-      if (!process.env.GEMINI_API_KEY) {
-        throw new Error("API Key missing");
-      }
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      
-      const prompt = language === 'ar' 
-        ? `الرجاء تحليل صورة الفاتورة المرفقة واستخراج البيانات التالية بتنسيق JSON حصراً:
-          {
-            "amount": number,
-            "description": "وصف مختصر للعملية",
-            "category": "إحدى هذه القيم فقط: food, shopping, transport, health, fun, bills, home, other",
-            "wallet": "إحدى هذه القيم فقط: cash, bank"
-          }
-          ملاحظات:
-          - المبلغ يجب أن يكون رقماً.
-          - الوصف باللغة العربية.
-          - التصنيف يجب أن يكون مطابقاً للقيم الإنجليزية المذكورة.
-          - إذا لم تكن العملة واضحة، افترض أنها ${appCurrency}.`
-        : `Please analyze the attached receipt image and extract the following data in JSON format exclusively:
-          {
-            "amount": number,
-            "description": "Brief description of the transaction",
-            "category": "One of these values only: food, shopping, transport, health, fun, bills, home, other",
-            "wallet": "One of these values only: cash, bank"
-          }
-          Notes:
-          - The amount must be a number.
-          - Description should be descriptive.
-          - Category must exactly match the provided English values.
-          - If the currency is not clear, assume it is ${appCurrency}.`;
-
-      const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: {
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: "image/jpeg",
-                data: base64Image.split(',')[1]
-              }
-            }
-          ]
-        },
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              amount: { type: Type.NUMBER },
-              description: { type: Type.STRING },
-              category: { 
-                type: Type.STRING, 
-                enum: ["food", "shopping", "transport", "health", "fun", "bills", "home", "other"]
-              },
-              wallet: { 
-                type: Type.STRING, 
-                enum: ["cash", "bank"]
-              }
-            },
-            required: ["amount", "description", "category", "wallet"]
-          }
-        }
-      });
-
-      const data = JSON.parse(response.text || '{}');
+      const data = await api.analyzeReceipt(base64Image, mimeType, language, appCurrency);
       if (data.amount) setAmount(data.amount.toString());
       if (data.description) setDescription(data.description);
-      if (data.category) setCategory(data.category);
-      if (data.wallet) setWallet(data.wallet);
+      if (data.category) setCategory(data.category as TransactionCategory);
+      if (data.wallet) setWallet(data.wallet as WalletType);
     } catch (err: any) {
       console.error("Receipt Analysis Error:", err);
-      let errorMsg = t.receipt_analysis_error;
-      if (err.message?.includes("API_KEY_INVALID")) {
-        errorMsg = t.api_key_error;
-      }
-      setAnalysisError(errorMsg);
+      setAnalysisError(err?.message || t.receipt_analysis_error);
     } finally {
       setIsAnalyzing(false);
     }
@@ -4195,16 +4400,42 @@ function QuickAddModal({ user, onClose, onAdd, appCurrency, t, language, privacy
           />
           <button 
             type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className={`p-3 rounded-2xl border border-black/5 dark:border-white/5 transition-all ${isAnalyzing ? 'bg-amber-500 text-zinc-950 animate-pulse' : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-500 active:bg-zinc-200 dark:active:bg-zinc-800'}`}
-            title={t.analyze_receipt}
+            onClick={() => {
+              if (!hasAiAccess) {
+                setAiAccessNotice(prev => !prev);
+                return;
+              }
+              fileInputRef.current?.click();
+            }}
+            className={`relative p-3 rounded-2xl border border-black/5 dark:border-white/5 transition-all ${
+              !hasAiAccess
+                ? 'bg-zinc-100 dark:bg-zinc-900 text-zinc-400 opacity-75'
+                : isAnalyzing
+                  ? 'bg-amber-500 text-zinc-950 animate-pulse'
+                  : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-500 active:bg-zinc-200 dark:active:bg-zinc-800'
+            }`}
+            title={hasAiAccess ? t.analyze_receipt : t.ai_access_denied_msg}
           >
             {isAnalyzing ? <Loader2 size={24} className="animate-spin" /> : <Camera size={24} />}
+            {!hasAiAccess && (
+              <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-zinc-950 flex items-center justify-center shadow">
+                <Lock size={9} strokeWidth={3} />
+              </span>
+            )}
           </button>
         </div>
       </div>
 
       <form onSubmit={handleSubmit} className="flex-1 flex flex-col space-y-10 max-w-lg mx-auto w-full group">
+        {aiAccessNotice && !hasAiAccess && (
+          <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center gap-3 text-amber-700 dark:text-amber-300">
+            <Lock size={18} className="shrink-0" />
+            <p className="text-xs font-bold leading-relaxed flex-1">{t.ai_access_denied_msg}</p>
+            <button type="button" onClick={() => setAiAccessNotice(false)} className="text-amber-600 dark:text-amber-400">
+              <X size={16} />
+            </button>
+          </div>
+        )}
         {previewImage && (
           <div className="relative w-full aspect-video rounded-[2.5rem] overflow-hidden border border-black/5 dark:border-white/10 group shadow-lg">
             <img src={previewImage} className="w-full h-full object-cover" alt="Receipt Preview" />
@@ -4231,7 +4462,7 @@ function QuickAddModal({ user, onClose, onAdd, appCurrency, t, language, privacy
                 <p className="text-sm font-bold text-white leading-relaxed">{analysisError}</p>
                 <button 
                   type="button"
-                  onClick={() => analyzeReceipt(previewImage!)}
+                  onClick={() => analyzeReceipt(previewImage!, previewMimeType)}
                   className="mt-2 px-6 py-2 bg-rose-500 text-white rounded-xl text-[10px] font-black uppercase tracking-widest shadow-lg shadow-rose-500/20"
                 >
                   {t.retry}
