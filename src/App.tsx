@@ -267,17 +267,27 @@ export default function App() {
   useEffect(() => {
     const storedUser = localStorage.getItem('user');
     if (storedUser) {
-      const parsedUser = JSON.parse(storedUser);
-      setUser(parsedUser);
-      if (parsedUser && !parsedUser.hasSeenTutorial) {
-        setShowTutorial(true);
+      try {
+        const parsedUser = JSON.parse(storedUser);
+        if (parsedUser && typeof parsedUser === 'object' && parsedUser.id) {
+          setUser(parsedUser);
+          if (!parsedUser.hasSeenTutorial) {
+            setShowTutorial(true);
+          }
+        } else {
+          localStorage.removeItem('user');
+          localStorage.removeItem('token');
+        }
+      } catch {
+        localStorage.removeItem('user');
+        localStorage.removeItem('token');
       }
     }
     setLoading(false);
   }, []);
 
   const refreshData = async () => {
-    if (!user) return;
+    if (!user?.id) return;
     try {
       const results = await Promise.allSettled([
         api.getUser(user.id),
@@ -289,6 +299,15 @@ export default function App() {
         api.getRecurring(user.id),
         api.getDiscordStatus(user.id)
       ]);
+
+      // If any call returned 401 Unauthorized (e.g. expired/rotated session), clear stale auth cleanly
+      const hasUnauthorized = results.some(
+        (r) => r.status === 'rejected' && (r.reason as any)?.status === 401
+      );
+      if (hasUnauthorized) {
+        handleLogout();
+        return;
+      }
 
       const [
         uProfileRes, 
@@ -305,14 +324,14 @@ export default function App() {
         setDiscordStatus(discordStatusRes.value);
       }
 
-      if (uProfileRes.status === 'fulfilled' && uProfileRes.value) {
+      if (uProfileRes.status === 'fulfilled' && uProfileRes.value && typeof uProfileRes.value === 'object' && !('error' in uProfileRes.value)) {
         const uProfile = uProfileRes.value;
         setUser((prev: any) => {
           if (!prev) return uProfile;
           const isChanged = Object.keys(uProfile).some(key => prev[key] !== (uProfile as any)[key]);
           return isChanged ? { ...prev, ...uProfile } : prev;
         });
-        setUserBudget(uProfile.budgetThreshold || 0);
+        setUserBudget(Number(uProfile.budgetThreshold) || 0);
         
         // Preserve currency if it exists in profile, otherwise use language-based default
         const profileCurrency = uProfile.currency;
@@ -338,25 +357,28 @@ export default function App() {
         }
 
         setInitialBalances({
-          cash: uProfile.initialCash || 0,
-          bank: uProfile.initialBank || 0
+          cash: Number(uProfile.initialCash) || 0,
+          bank: Number(uProfile.initialBank) || 0
         });
         setExtraFunds({
-          emergency: uProfile.emergencyFund || 0,
-          savings: uProfile.savingsFund || 0
+          emergency: Number(uProfile.emergencyFund) || 0,
+          savings: Number(uProfile.savingsFund) || 0
         });
       }
 
-      if (txsRes.status === 'fulfilled') setTransactions(txsRes.value || []);
-      if (subsRes.status === 'fulfilled') setSubscriptions(subsRes.value || []);
-      if (snapsRes.status === 'fulfilled') setSnapshots(snapsRes.value || []);
+      if (txsRes.status === 'fulfilled') setTransactions(Array.isArray(txsRes.value) ? txsRes.value : []);
+      if (subsRes.status === 'fulfilled') setSubscriptions(Array.isArray(subsRes.value) ? subsRes.value : []);
+      if (snapsRes.status === 'fulfilled') setSnapshots(Array.isArray(snapsRes.value) ? snapsRes.value : []);
       if (noticesRes.status === 'fulfilled') {
-        const fetchedNotices = noticesRes.value || [];
+        const fetchedNotices = Array.isArray(noticesRes.value) ? noticesRes.value : [];
         setNotifications(fetchedNotices);
 
         // Check for subscription auto-deductions to show banner when entering
         const unreadSubNotice = fetchedNotices.find((n: AppNotification) =>
+          n &&
           !n.isRead &&
+          typeof n.title === 'string' &&
+          typeof n.message === 'string' &&
           (n.title.includes('اشتراك') || n.title.includes('Subscription') || n.message.includes('اشتراك') || n.message.includes('subscription')) &&
           !shownNotificationIds.current.has(n.id)
         );
@@ -366,8 +388,8 @@ export default function App() {
           setActiveSubscriptionToast(unreadSubNotice);
         }
       }
-      if (loanListRes.status === 'fulfilled') setLoans(loanListRes.value || []);
-      if (recurringListRes.status === 'fulfilled') setRecurring(recurringListRes.value || []);
+      if (loanListRes.status === 'fulfilled') setLoans(Array.isArray(loanListRes.value) ? loanListRes.value : []);
+      if (recurringListRes.status === 'fulfilled') setRecurring(Array.isArray(recurringListRes.value) ? recurringListRes.value : []);
     } catch (err) {
       console.error("Data refresh failed", err);
     }
@@ -381,6 +403,9 @@ export default function App() {
       setTransactions([]);
       setSubscriptions([]);
       setSnapshots([]);
+      setNotifications([]);
+      setLoans([]);
+      setRecurring([]);
     }
   }, [currentUserId, activeTab]);
 
@@ -391,14 +416,17 @@ export default function App() {
   };
 
   // Derived Values
-  const walletBalances = transactions.reduce((acc: Record<string, number>, t) => {
+  const safeTransactions = Array.isArray(transactions) ? transactions : [];
+  const walletBalances = safeTransactions.reduce((acc: Record<string, number>, t) => {
+    const amt = Number(t?.amount) || 0;
+    const w = t?.wallet && acc[t.wallet] !== undefined ? t.wallet : 'bank';
     if (t.type === 'income') {
-      acc[t.wallet] += t.amount;
+      acc[w] += amt;
     } else if (t.type === 'expense') {
-      acc[t.wallet] -= t.amount;
-    } else if (t.type === 'transfer' && t.toWallet) {
-      acc[t.wallet] -= t.amount;
-      acc[t.toWallet] += t.amount;
+      acc[w] -= amt;
+    } else if (t.type === 'transfer' && t.toWallet && acc[t.toWallet] !== undefined) {
+      acc[w] -= amt;
+      acc[t.toWallet] += amt;
     }
     return acc;
   }, { 
@@ -408,16 +436,16 @@ export default function App() {
     savings: extraFunds.savings
   });
 
-  const totalExpenses = transactions
+  const totalExpenses = safeTransactions
     .filter(t => t.type === 'expense')
-    .reduce((acc, curr) => acc + curr.amount, 0);
+    .reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
   
-  const totalIncome = transactions
+  const totalIncome = safeTransactions
     .filter(t => t.type === 'income')
-    .reduce((acc, curr) => acc + curr.amount, 0);
+    .reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
     
-  const necessityTotal = transactions.filter(t => t.type === 'expense' && (!t.necessity || t.necessity === 'necessity')).reduce((a, b) => a + b.amount, 0);
-  const luxuryTotal = transactions.filter(t => t.type === 'expense' && t.necessity === 'luxury').reduce((a, b) => a + b.amount, 0);
+  const necessityTotal = safeTransactions.filter(t => t.type === 'expense' && (!t.necessity || t.necessity === 'necessity')).reduce((a, b) => a + (Number(b.amount) || 0), 0);
+  const luxuryTotal = safeTransactions.filter(t => t.type === 'expense' && t.necessity === 'luxury').reduce((a, b) => a + (Number(b.amount) || 0), 0);
   const necessityPct = totalExpenses > 0 ? Math.round((necessityTotal / totalExpenses) * 100) : 0;
   const luxuryPct = totalExpenses > 0 ? Math.round((luxuryTotal / totalExpenses) * 100) : 0;
 
@@ -439,18 +467,20 @@ export default function App() {
       };
     }).reverse();
 
-    transactions.forEach(t => {
+    safeTransactions.forEach(t => {
       const tDate = new Date(t.date);
+      if (isNaN(tDate.getTime())) return;
       const key = format(tDate, 'yyyy-MM');
       const dataPoint = last6Months.find(m => m.monthKey === key);
       if (dataPoint) {
-        if (t.type === 'income') dataPoint.income += t.amount;
-        else if (t.type === 'expense') dataPoint.expense += t.amount;
+        const amt = Number(t.amount) || 0;
+        if (t.type === 'income') dataPoint.income += amt;
+        else if (t.type === 'expense') dataPoint.expense += amt;
       }
     });
 
     return last6Months;
-  }, [transactions]);
+  }, [safeTransactions, language]);
 
   const [isResetConfirming, setIsResetConfirming] = useState(false);
   

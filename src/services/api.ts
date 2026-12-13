@@ -2,6 +2,31 @@ import { Transaction, Subscription, Snapshot, UserProfile, DiscordBotStatus, Dis
 
 const API_BASE = "/api";
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+async function parseResponse<T>(res: Response, fallbackError = `Error ${res.status}`): Promise<T> {
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const msg = (data && typeof data === "object" && "error" in data && typeof (data as any).error === "string")
+      ? (data as any).error
+      : fallbackError;
+    throw new ApiError(msg, res.status);
+  }
+  return data as T;
+}
+
+async function parseArrayResponse<T>(res: Response): Promise<T[]> {
+  const data = await parseResponse<unknown>(res);
+  return Array.isArray(data) ? (data as T[]) : [];
+}
+
 /**
  * Helper to build secure headers with JWT Authorization token
  */
@@ -41,9 +66,7 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(profile),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
-    return data;
+    return parseResponse<any>(res, "Failed to sign up");
   },
 
   async login(credentials: any): Promise<any> {
@@ -52,9 +75,7 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(credentials),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
-    return data;
+    return parseResponse<any>(res, "Failed to log in");
   },
 
   // User Profile
@@ -62,23 +83,25 @@ export const api = {
     const res = await fetch(`${API_BASE}/users/${encodeURIComponent(uid)}`, {
       headers: getSimpleHeaders(),
     });
-    return res.json();
+    return parseResponse<UserProfile | null>(res, "Failed to fetch user profile");
   },
   
   async saveUser(uid: string, profile: Partial<UserProfile>): Promise<void> {
-    await fetch(`${API_BASE}/users`, {
+    const res = await fetch(`${API_BASE}/users`, {
       method: "POST",
       headers: getAuthHeaders(),
       body: JSON.stringify({ id: uid, ...profile }),
     });
+    await parseResponse<any>(res, "Failed to update user profile");
   },
 
   async convertCurrency(uid: string, ratio: number): Promise<void> {
-    await fetch(`${API_BASE}/users/${encodeURIComponent(uid)}/convert-currency`, {
+    const res = await fetch(`${API_BASE}/users/${encodeURIComponent(uid)}/convert-currency`, {
       method: "POST",
       headers: getAuthHeaders(),
       body: JSON.stringify({ ratio }),
     });
+    await parseResponse<any>(res, "Failed to convert currency");
   },
 
   // Transactions
@@ -86,7 +109,7 @@ export const api = {
     const res = await fetch(`${API_BASE}/transactions/${encodeURIComponent(uid)}`, {
       headers: getSimpleHeaders(),
     });
-    return res.json();
+    return parseArrayResponse<Transaction>(res);
   },
 
   async addTransaction(t: Transaction): Promise<void> {
@@ -95,24 +118,23 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify(t),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `Error ${res.status}`);
-    }
+    await parseResponse<any>(res, `Error ${res.status}`);
   },
 
   async deleteTransaction(id: string): Promise<void> {
-    await fetch(`${API_BASE}/transactions/${encodeURIComponent(id)}`, { 
+    const res = await fetch(`${API_BASE}/transactions/${encodeURIComponent(id)}`, { 
       method: "DELETE",
       headers: getSimpleHeaders(),
     });
+    await parseResponse<any>(res, "Failed to delete transaction");
   },
 
   async clearTransactions(uid: string): Promise<void> {
-    await fetch(`${API_BASE}/transactions/user/${encodeURIComponent(uid)}`, { 
+    const res = await fetch(`${API_BASE}/transactions/user/${encodeURIComponent(uid)}`, { 
       method: "DELETE",
       headers: getSimpleHeaders(),
     });
+    await parseResponse<any>(res, "Failed to clear transactions");
   },
 
   // Subscriptions
@@ -120,22 +142,24 @@ export const api = {
     const res = await fetch(`${API_BASE}/subscriptions/${encodeURIComponent(uid)}`, {
       headers: getSimpleHeaders(),
     });
-    return res.json();
+    return parseArrayResponse<Subscription>(res);
   },
 
   async saveSubscription(s: Subscription): Promise<void> {
-    await fetch(`${API_BASE}/subscriptions`, {
+    const res = await fetch(`${API_BASE}/subscriptions`, {
       method: "POST",
       headers: getAuthHeaders(),
       body: JSON.stringify(s),
     });
+    await parseResponse<any>(res, "Failed to save subscription");
   },
 
   async deleteSubscription(id: string): Promise<void> {
-    await fetch(`${API_BASE}/subscriptions/${encodeURIComponent(id)}`, { 
+    const res = await fetch(`${API_BASE}/subscriptions/${encodeURIComponent(id)}`, { 
       method: "DELETE",
       headers: getSimpleHeaders(),
     });
+    await parseResponse<any>(res, "Failed to delete subscription");
   },
 
   // Snapshots
@@ -143,15 +167,16 @@ export const api = {
     const res = await fetch(`${API_BASE}/snapshots/${encodeURIComponent(uid)}`, {
       headers: getSimpleHeaders(),
     });
-    return res.json();
+    return parseArrayResponse<Snapshot>(res);
   },
 
   async addSnapshot(s: Snapshot): Promise<void> {
-    await fetch(`${API_BASE}/snapshots`, {
+    const res = await fetch(`${API_BASE}/snapshots`, {
       method: "POST",
       headers: getAuthHeaders(),
       body: JSON.stringify(s),
     });
+    await parseResponse<any>(res, "Failed to save snapshot");
   },
 
   // Notifications
@@ -159,36 +184,40 @@ export const api = {
     const res = await fetch(`${API_BASE}/notifications/${encodeURIComponent(uid)}`, {
       headers: getSimpleHeaders(),
     });
-    return res.json();
+    return parseArrayResponse<any>(res);
   },
 
   async addNotification(n: any): Promise<void> {
-    await fetch(`${API_BASE}/notifications`, {
+    const res = await fetch(`${API_BASE}/notifications`, {
       method: "POST",
       headers: getAuthHeaders(),
       body: JSON.stringify(n),
     });
+    await parseResponse<any>(res, "Failed to save notification");
   },
 
   async markAllNotificationsRead(uid: string): Promise<void> {
-    await fetch(`${API_BASE}/notifications/read-all/${encodeURIComponent(uid)}`, { 
+    const res = await fetch(`${API_BASE}/notifications/read-all/${encodeURIComponent(uid)}`, { 
       method: "POST",
       headers: getAuthHeaders(),
     });
+    await parseResponse<any>(res, "Failed to mark notifications read");
   },
 
   async markNotificationRead(id: string): Promise<void> {
-    await fetch(`${API_BASE}/notifications/read/${encodeURIComponent(id)}`, { 
+    const res = await fetch(`${API_BASE}/notifications/read/${encodeURIComponent(id)}`, { 
       method: "POST",
       headers: getAuthHeaders(),
     });
+    await parseResponse<any>(res, "Failed to mark notification read");
   },
 
   async deleteNotification(id: string): Promise<void> {
-    await fetch(`${API_BASE}/notifications/${encodeURIComponent(id)}`, { 
+    const res = await fetch(`${API_BASE}/notifications/${encodeURIComponent(id)}`, { 
       method: "DELETE",
       headers: getSimpleHeaders(),
     });
+    await parseResponse<any>(res, "Failed to delete notification");
   },
 
   // Loans
@@ -196,30 +225,33 @@ export const api = {
     const res = await fetch(`${API_BASE}/loans/${encodeURIComponent(uid)}`, {
       headers: getSimpleHeaders(),
     });
-    return res.json();
+    return parseArrayResponse<any>(res);
   },
 
   async saveLoan(loan: any): Promise<void> {
-    await fetch(`${API_BASE}/loans`, {
+    const res = await fetch(`${API_BASE}/loans`, {
       method: "POST",
       headers: getAuthHeaders(),
       body: JSON.stringify(loan),
     });
+    await parseResponse<any>(res, "Failed to save loan");
   },
 
   async repayLoan(id: string, amount: number): Promise<void> {
-    await fetch(`${API_BASE}/loans/${encodeURIComponent(id)}/repay`, {
+    const res = await fetch(`${API_BASE}/loans/${encodeURIComponent(id)}/repay`, {
       method: "POST",
       headers: getAuthHeaders(),
       body: JSON.stringify({ amount }),
     });
+    await parseResponse<any>(res, "Failed to repay loan");
   },
 
   async deleteLoan(id: string): Promise<void> {
-    await fetch(`${API_BASE}/loans/${encodeURIComponent(id)}`, { 
+    const res = await fetch(`${API_BASE}/loans/${encodeURIComponent(id)}`, { 
       method: "DELETE",
       headers: getSimpleHeaders(),
     });
+    await parseResponse<any>(res, "Failed to delete loan");
   },
 
   // Recurring Transactions
@@ -227,22 +259,24 @@ export const api = {
     const res = await fetch(`${API_BASE}/recurring/${encodeURIComponent(uid)}`, {
       headers: getSimpleHeaders(),
     });
-    return res.json();
+    return parseArrayResponse<any>(res);
   },
 
   async saveRecurring(recurring: any): Promise<void> {
-    await fetch(`${API_BASE}/recurring`, {
+    const res = await fetch(`${API_BASE}/recurring`, {
       method: "POST",
       headers: getAuthHeaders(),
       body: JSON.stringify(recurring),
     });
+    await parseResponse<any>(res, "Failed to save recurring transaction");
   },
 
   async deleteRecurring(id: string): Promise<void> {
-    await fetch(`${API_BASE}/recurring/${encodeURIComponent(id)}`, { 
+    const res = await fetch(`${API_BASE}/recurring/${encodeURIComponent(id)}`, { 
       method: "DELETE",
       headers: getSimpleHeaders(),
     });
+    await parseResponse<any>(res, "Failed to delete recurring transaction");
   },
   
   // Admin Endpoints
@@ -250,23 +284,25 @@ export const api = {
     const res = await fetch(`${API_BASE}/admin/users`, {
       headers: getAuthHeaders(),
     });
-    return res.json();
+    return parseArrayResponse<any>(res);
   },
 
   async broadcastNotification(title: string, message: string): Promise<void> {
-    await fetch(`${API_BASE}/admin/broadcast`, {
+    const res = await fetch(`${API_BASE}/admin/broadcast`, {
       method: "POST",
       headers: getAuthHeaders(),
       body: JSON.stringify({ title, message }),
     });
+    await parseResponse<any>(res, "Failed to broadcast notification");
   },
 
   async resetUserPassword(uid: string, newPassword: string): Promise<void> {
-    await fetch(`${API_BASE}/admin/users/${encodeURIComponent(uid)}/reset-password`, {
+    const res = await fetch(`${API_BASE}/admin/users/${encodeURIComponent(uid)}/reset-password`, {
       method: "POST",
       headers: getAuthHeaders(),
       body: JSON.stringify({ newPassword }),
     });
+    await parseResponse<any>(res, "Failed to reset user password");
   },
 
   async deleteUser(uid: string): Promise<void> {
@@ -274,10 +310,7 @@ export const api = {
       method: "DELETE",
       headers: getAuthHeaders(),
     });
-    if (!res.ok) {
-      const data = await res.json();
-      throw new Error(data.error || "Failed to delete user");
-    }
+    await parseResponse<any>(res, "Failed to delete user");
   },
 
   async setUserAiAccess(uid: string, aiAccess: boolean): Promise<{ status: string; aiAccess: boolean }> {
@@ -286,11 +319,7 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ aiAccess }),
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || "Failed to update AI access");
-    }
-    return data;
+    return parseResponse<{ status: string; aiAccess: boolean }>(res, "Failed to update AI access");
   },
 
   async analyzeReceipt(
@@ -304,22 +333,14 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ imageBase64, mimeType, language, appCurrency }),
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || `Error ${res.status}`);
-    }
-    return data;
+    return parseResponse<{ amount?: number; description?: string; category?: string; wallet?: string }>(res, `Error ${res.status}`);
   },
 
   async getDiscordAdminSettings(): Promise<DiscordAdminSettings> {
     const res = await fetch(`${API_BASE}/admin/discord-settings`, {
       headers: getAuthHeaders(),
     });
-    if (!res.ok) {
-      const data = await res.json();
-      throw new Error(data.error || "Failed to get admin discord settings");
-    }
-    return res.json();
+    return parseResponse<DiscordAdminSettings>(res, "Failed to get admin discord settings");
   },
 
   async saveDiscordAdminSettings(settings: Partial<DiscordAdminSettings>): Promise<void> {
@@ -328,10 +349,7 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify(settings),
     });
-    if (!res.ok) {
-      const data = await res.json();
-      throw new Error(data.error || "Failed to save admin discord settings");
-    }
+    await parseResponse<any>(res, "Failed to save admin discord settings");
   },
 
   async setupDiscordChannels(targetId?: string): Promise<{ success: boolean; message: string; channelsList?: any[] }> {
@@ -340,11 +358,7 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ targetId }),
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || "Failed to setup Discord channels");
-    }
-    return data;
+    return parseResponse<{ success: boolean; message: string; channelsList?: any[] }>(res, "Failed to setup Discord channels");
   },
 
   async sendDiscordTestLog(): Promise<{ status: string; message: string }> {
@@ -352,11 +366,7 @@ export const api = {
       method: "POST",
       headers: getAuthHeaders(),
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || "Failed to send test log");
-    }
-    return data;
+    return parseResponse<{ status: string; message: string }>(res, "Failed to send test log");
   },
 
   async triggerDiscordBackup(): Promise<{ success: boolean; message: string; channelName?: string }> {
@@ -364,22 +374,14 @@ export const api = {
       method: "POST",
       headers: getAuthHeaders(),
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || "Failed to trigger database backup");
-    }
-    return data;
+    return parseResponse<{ success: boolean; message: string; channelName?: string }>(res, "Failed to trigger database backup");
   },
 
   async getUserActivityStats(): Promise<UserActivityStats> {
     const res = await fetch(`${API_BASE}/admin/user-activity-stats`, {
       headers: getAuthHeaders(),
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || "Failed to fetch user activity statistics");
-    }
-    return data;
+    return parseResponse<UserActivityStats>(res, "Failed to fetch user activity statistics");
   },
 
   async sendDiscordActivityReport(type: 'daily' | 'weekly'): Promise<{ success: boolean; message: string; channelName?: string }> {
@@ -388,11 +390,7 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ type }),
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || "Failed to send activity report");
-    }
-    return data;
+    return parseResponse<{ success: boolean; message: string; channelName?: string }>(res, "Failed to send activity report");
   },
 
   async changePassword(userId: string, oldPassword: string, newPassword: string): Promise<void> {
@@ -401,15 +399,14 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ userId, oldPassword, newPassword }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
+    await parseResponse<any>(res, "Failed to change password");
   },
 
   async getExchangeRates(base: string = 'SAR'): Promise<any> {
     try {
       const res = await fetch(`https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`);
       const data = await res.json();
-      return data.rates;
+      return data.rates || { "USD": 0.27, "SAR": 1, "KWD": 0.082, "AED": 0.98 };
     } catch (err) {
       console.error("Failed to fetch exchange rates", err);
       return { "USD": 0.27, "SAR": 1, "KWD": 0.082, "AED": 0.98 };
@@ -421,7 +418,7 @@ export const api = {
     const res = await fetch(`${API_BASE}/discord/status/${encodeURIComponent(uid)}`, {
       headers: getSimpleHeaders(),
     });
-    return res.json();
+    return parseResponse<DiscordBotStatus>(res, "Failed to fetch Discord status");
   },
 
   async regenerateDiscordKey(uid: string): Promise<{ discordAccessKey: string }> {
@@ -429,7 +426,7 @@ export const api = {
       method: "POST",
       headers: getAuthHeaders(),
     });
-    return res.json();
+    return parseResponse<{ discordAccessKey: string }>(res, "Failed to regenerate key");
   },
 
   async toggleDiscordNotifications(uid: string, enabled: boolean): Promise<any> {
@@ -438,7 +435,7 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ enabled }),
     });
-    return res.json();
+    return parseResponse<any>(res, "Failed to update notification settings");
   },
 
   async unlinkDiscord(uid: string): Promise<any> {
@@ -446,7 +443,7 @@ export const api = {
       method: "POST",
       headers: getAuthHeaders(),
     });
-    return res.json();
+    return parseResponse<any>(res, "Failed to unlink discord account");
   },
 
   async sendDiscordTestNotification(uid: string): Promise<{ success: boolean; message?: string; error?: string }> {
@@ -454,7 +451,11 @@ export const api = {
       method: "POST",
       headers: getAuthHeaders(),
     });
-    return res.json();
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      throw new ApiError(data?.error || "Unauthorized", 401);
+    }
+    return data;
   },
 
   async linkDiscordManual(userId: string, discordUserId: string, discordUsername?: string): Promise<any> {
@@ -463,6 +464,6 @@ export const api = {
       headers: getAuthHeaders(),
       body: JSON.stringify({ userId, discordUserId, discordUsername }),
     });
-    return res.json();
+    return parseResponse<any>(res, "Failed to link Discord account");
   }
 };

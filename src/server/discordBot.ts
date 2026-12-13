@@ -3,6 +3,7 @@ import nodeCrypto from "node:crypto";
 import fs from "fs";
 import path from "path";
 import os from "os";
+import { decryptNumber, decryptText } from "./encryption";
 
 let discordClient: Client | null = null;
 let isBotReady = false;
@@ -154,15 +155,15 @@ export function initDiscordBot(db: any) {
         }
 
         const currency = user.currency || "ر.س";
-        // Calculate user balances
+        // Calculate user balances (decrypting encrypted fields)
         const txs: any[] = dbInstance.prepare("SELECT * FROM transactions WHERE userId = ?").all(user.id);
-        let cash = user.initialCash || 0;
-        let bank = user.initialBank || 0;
-        let emergency = user.emergencyFund || 0;
-        let savings = user.savingsFund || 0;
+        let cash = decryptNumber(user.initialCash, user.id, "users:initialCash", 0);
+        let bank = decryptNumber(user.initialBank, user.id, "users:initialBank", 0);
+        let emergency = decryptNumber(user.emergencyFund, user.id, "users:emergencyFund", 0);
+        let savings = decryptNumber(user.savingsFund, user.id, "users:savingsFund", 0);
 
         for (const tx of txs) {
-          const amt = Number(tx.amount) || 0;
+          const amt = decryptNumber(tx.amount, user.id, "transactions:amount", 0);
           if (tx.type === "income") {
             if (tx.wallet === "cash") cash += amt;
             else if (tx.wallet === "bank") bank += amt;
@@ -221,6 +222,8 @@ export function initDiscordBot(db: any) {
 
         const currency = user.currency || "ر.س";
         const fields = subs.map(s => {
+          const subName = decryptText(s.name, user.id, "subscriptions:name", "اشتراك");
+          const subAmount = decryptNumber(s.amount, user.id, "subscriptions:amount", 0);
           let dateStr = "غير محدد";
           if (s.nextBillingDate) {
             try {
@@ -230,7 +233,7 @@ export function initDiscordBot(db: any) {
             }
           }
           return {
-            name: `📦 ${s.name} (${s.amount} ${currency})`,
+            name: `📦 ${subName} (${subAmount} ${currency})`,
             value: `موعد التجديد: **${dateStr}** | الخصم: ${s.autoDeduct ? 'تلقائي ⚡' : 'يدوي'}`,
             inline: false
           };
@@ -803,9 +806,7 @@ export function getUserActivityMetrics() {
       inactiveOver14Days: 0,
       newUsersThisWeek: 0,
       todayTransactionsCount: 0,
-      todayTransactionsVolume: 0,
       weekTransactionsCount: 0,
-      weekTransactionsVolume: 0,
       activeUsersListToday: [] as any[],
       activeUsersListWeek: [] as any[],
       inactiveListAlert: [] as any[],
@@ -883,35 +884,31 @@ export function getUserActivityMetrics() {
   }
 
   let todayTransactionsCount = 0;
-  let todayTransactionsVolume = 0;
   let weekTransactionsCount = 0;
-  let weekTransactionsVolume = 0;
   let topActiveUsersToday: any[] = [];
   let topActiveUsersWeek: any[] = [];
 
   try {
     const todayTx: any = dbInstance.prepare(`
-      SELECT count(*) as count, coalesce(sum(amount), 0) as total 
+      SELECT count(*) as count
       FROM transactions 
       WHERE datetime(date) >= datetime('now', '-1 day')
     `).get();
     if (todayTx) {
       todayTransactionsCount = todayTx.count || 0;
-      todayTransactionsVolume = Math.round(todayTx.total || 0);
     }
 
     const weekTx: any = dbInstance.prepare(`
-      SELECT count(*) as count, coalesce(sum(amount), 0) as total 
+      SELECT count(*) as count
       FROM transactions 
       WHERE datetime(date) >= datetime('now', '-7 days')
     `).get();
     if (weekTx) {
       weekTransactionsCount = weekTx.count || 0;
-      weekTransactionsVolume = Math.round(weekTx.total || 0);
     }
 
     topActiveUsersToday = dbInstance.prepare(`
-      SELECT u.displayName, count(t.id) as txCount, coalesce(sum(t.amount), 0) as totalAmount
+      SELECT u.displayName, count(t.id) as txCount
       FROM transactions t 
       JOIN users u ON t.userId = u.id 
       WHERE datetime(t.date) >= datetime('now', '-1 day')
@@ -921,7 +918,7 @@ export function getUserActivityMetrics() {
     `).all() || [];
 
     topActiveUsersWeek = dbInstance.prepare(`
-      SELECT u.displayName, count(t.id) as txCount, coalesce(sum(t.amount), 0) as totalAmount
+      SELECT u.displayName, count(t.id) as txCount
       FROM transactions t 
       JOIN users u ON t.userId = u.id 
       WHERE datetime(t.date) >= datetime('now', '-7 days')
@@ -945,9 +942,7 @@ export function getUserActivityMetrics() {
     activeUsersListWeek,
     inactiveListAlert,
     todayTransactionsCount,
-    todayTransactionsVolume,
     weekTransactionsCount,
-    weekTransactionsVolume,
     topActiveUsersToday,
     topActiveUsersWeek,
   };
@@ -986,7 +981,7 @@ export async function sendDailyUserActivityDiscord(explicitTrigger = false): Pro
     activeUsersSummary = metrics.topActiveUsersToday
       .map((u: any, idx: number) => {
         const medal = idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : "🔹";
-        return `${medal} **${u.displayName || 'مستخدم'}**: ${u.txCount} عمليات (${Math.round(u.totalAmount).toLocaleString()} ر.س)`;
+        return `${medal} **${u.displayName || 'مستخدم'}**: قام بـ **${u.txCount}** ${u.txCount === 1 ? 'عملية' : 'عمليات'}`;
       })
       .join("\n");
   } else if (metrics.activeUsersListToday.length > 0) {
@@ -1025,7 +1020,7 @@ export async function sendDailyUserActivityDiscord(explicitTrigger = false): Pro
     .addFields(
       { name: "👥 إجمالي المسجلين", value: `${metrics.totalUsers} مستخدم`, inline: true },
       { name: "⚡ المتفاعلون اليوم (24h)", value: `**${metrics.activeToday}** مستخدم (${activeRateToday}%)`, inline: true },
-      { name: "💳 عمليات اليوم", value: `${metrics.todayTransactionsCount} عملية (${metrics.todayTransactionsVolume.toLocaleString()} ر.س)`, inline: true },
+      { name: "💳 عمليات اليوم", value: `${metrics.todayTransactionsCount} عملية`, inline: true },
       { name: "⚠️ غياب (3 - 7 أيام)", value: `${metrics.inactive3to7Days} مستخدم`, inline: true },
       { name: "🚨 غياب (7 - 14 يوماً)", value: `${metrics.inactive7to14Days} مستخدم`, inline: true },
       { name: "❄️ انقطاع (+14 يوماً)", value: `${metrics.inactiveOver14Days} مستخدم`, inline: true },
@@ -1081,7 +1076,7 @@ export async function sendWeeklyUserActivityDiscord(explicitTrigger = false): Pr
     weeklyChampionsSummary = metrics.topActiveUsersWeek
       .map((u: any, idx: number) => {
         const medal = idx === 0 ? "👑" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : "✨";
-        return `${medal} **${u.displayName || 'مستخدم'}**: **${u.txCount}** عمليات (${Math.round(u.totalAmount).toLocaleString()} ر.س)`;
+        return `${medal} **${u.displayName || 'مستخدم'}**: قام بـ **${u.txCount}** ${u.txCount === 1 ? 'عملية' : 'عمليات'}`;
       })
       .join("\n");
   } else if (metrics.activeUsersListWeek.length > 0) {
@@ -1120,7 +1115,7 @@ export async function sendWeeklyUserActivityDiscord(explicitTrigger = false): Pr
       { name: "👥 إجمالي المسجلين", value: `${metrics.totalUsers} مستخدم`, inline: true },
       { name: "✨ المتفاعلون هذا الأسبوع", value: `**${metrics.activeThisWeek}** مستخدم (${activeRateWeek}%)`, inline: true },
       { name: "🆕 أعضاء جدد هذا الأسبوع", value: `${metrics.newUsersThisWeek} عضو جديد`, inline: true },
-      { name: "📈 إجمالي العمليات بالأسبوع", value: `${metrics.weekTransactionsCount} عملية (${metrics.weekTransactionsVolume.toLocaleString()} ر.س)`, inline: true },
+      { name: "📈 إجمالي العمليات بالأسبوع", value: `${metrics.weekTransactionsCount} عملية`, inline: true },
       { name: "⚠️ غياب متوسط (7 - 14 يوماً)", value: `${metrics.inactive7to14Days} مستخدم`, inline: true },
       { name: "🛑 انقطاع تام (+14 يوماً)", value: `${metrics.inactiveOver14Days} مستخدم`, inline: true },
       { name: "🏆 قائمة نجوم الأسبوع (الأكثر نشاطاً وتسجيلاً)", value: weeklyChampionsSummary, inline: false },

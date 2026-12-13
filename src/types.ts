@@ -125,9 +125,7 @@ export interface UserActivityStats {
   inactiveOver14Days: number;
   newUsersThisWeek: number;
   todayTransactionsCount: number;
-  todayTransactionsVolume: number;
   weekTransactionsCount: number;
-  weekTransactionsVolume: number;
   lastDailyReportAt?: string;
   lastWeeklyReportAt?: string;
   dailyEnabled: boolean;

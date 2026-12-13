@@ -53,6 +53,22 @@ if [ -f "/home/msarify/database.sqlite" ]; then
   chmod 666 "/home/msarify/database.sqlite" 2>/dev/null || true
 fi
 
+# 2.5 Ensure DATA_ENCRYPTION_KEY is set in .env (for AES-256-GCM DB encryption)
+if [ -f .env ]; then
+  EXISTING_ENC_KEY=$(grep -E '^\s*DATA_ENCRYPTION_KEY=' .env | cut -d '=' -f2- | tr -d ' "\r\n' || true)
+  if [ -z "$EXISTING_ENC_KEY" ]; then
+    GENERATED_KEY=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))" 2>/dev/null || openssl rand -hex 32 2>/dev/null || true)
+    if [ -n "$GENERATED_KEY" ]; then
+      if grep -qE '^\s*DATA_ENCRYPTION_KEY=' .env; then
+        sed -i "s|^\s*DATA_ENCRYPTION_KEY=.*|DATA_ENCRYPTION_KEY=$GENERATED_KEY|" .env
+      else
+        printf "\nDATA_ENCRYPTION_KEY=%s\n" "$GENERATED_KEY" >> .env
+      fi
+      echo "🔐 تم توليد مفتاح تشفير قاعدة البيانات (DATA_ENCRYPTION_KEY) في ملف .env بنجاح."
+    fi
+  fi
+fi
+
 # 3. Install dependencies (including tsx for running server)
 echo "📦 تثبيت الحزم والاعتماديات (npm install)..."
 npm install --prefer-offline --no-audit || npm install

@@ -46,6 +46,14 @@ import {
   sendDailyUserActivityDiscord,
   sendWeeklyUserActivityDiscord
 } from "./src/server/discordBot";
+import {
+  encryptNumber,
+  decryptNumber,
+  encryptText,
+  decryptText,
+  migratePlaintextFinancialData,
+  isEncryptionEnabled
+} from "./src/server/encryption";
 
 dotenv.config();
 process.env.DISABLE_HMR = "true";
@@ -87,7 +95,7 @@ try {
 }
 
 // [SECURITY: JWT Secret Validation]
-const JWT_SECRET = process.env.JWT_SECRET || "your-secret-key-123";
+const JWT_SECRET = process.env.JWT_SECRET?.trim() || nodeCrypto.randomBytes(32).toString("hex");
 
 // ============================================================================
 // DATABASE SCHEMA & LEGACY PRESERVATION (Zero Data Loss Directive)
@@ -231,6 +239,25 @@ try {
 safeAddColumn("transactions", "necessity TEXT DEFAULT 'necessity'");
 safeAddColumn("subscriptions", "wallet TEXT DEFAULT 'bank'");
 safeAddColumn("subscriptions", "autoDeduct INTEGER DEFAULT 1");
+
+// Encrypt any legacy plaintext financial rows on boot when DATA_ENCRYPTION_KEY is configured
+try {
+  if (isEncryptionEnabled()) {
+    const migStats = migratePlaintextFinancialData(db);
+    const totalMigrated =
+      migStats.migratedUsers +
+      migStats.migratedTransactions +
+      migStats.migratedSubscriptions +
+      migStats.migratedRecurring +
+      migStats.migratedLoans +
+      migStats.migratedSnapshots;
+    console.log(`[SECURITY] AES-256-GCM financial field encryption is ACTIVE (encrypted ${totalMigrated} legacy records).`);
+  } else {
+    console.warn("[SECURITY] DATA_ENCRYPTION_KEY is not set. Financial fields will remain unencrypted until configured in .env or Secrets.");
+  }
+} catch (err: any) {
+  console.warn("[SECURITY] Financial migration warning:", err?.message || err);
+}
 
 // Initialize Discord Notification Bot
 try {
@@ -456,16 +483,21 @@ function processRecurring() {
         const txId = nodeCrypto.randomUUID();
         const dateStr = now.toISOString();
         const safeCat = sanitizeCategory(item.category);
-        const safeAmount = typeof item.amount === "number" && Number.isFinite(item.amount) ? item.amount : 0;
-        const safeDesc = sanitizeText(item.description, 200) || "عملية دورية";
+        const rawAmount = decryptNumber(item.amount, item.userId, "recurring_transactions:amount", 0);
+        const safeAmount = Number.isFinite(rawAmount) ? rawAmount : 0;
+        const rawDesc = decryptText(item.description, item.userId, "recurring_transactions:description", "عملية دورية");
+        const safeDesc = sanitizeText(rawDesc, 200) || "عملية دورية";
         const safeType = item.type === "income" ? "income" : "expense";
         const safeWallet = item.wallet === "cash" ? "cash" : "bank";
+
+        const encAmount = encryptNumber(safeAmount, item.userId, "transactions:amount");
+        const encDesc = encryptText(safeDesc, item.userId, "transactions:description");
 
         db.transaction(() => {
           db.prepare(`
             INSERT INTO transactions (id, amount, description, date, category, type, wallet, userId)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          `).run(txId, safeAmount, safeDesc, dateStr, safeCat, safeType, safeWallet, item.userId);
+          `).run(txId, encAmount, encDesc, dateStr, safeCat, safeType, safeWallet, item.userId);
 
           db.prepare("UPDATE recurring_transactions SET lastProcessed = ? WHERE id = ?").run(dateStr, item.id);
         })();
@@ -518,8 +550,10 @@ export function processSubscriptions(targetUserId?: unknown): {
         const safeWallet = sub.wallet === "cash" ? "cash" : "bank";
         const safeCurrency = sanitizeText(sub.currency || "ر.س", 10) || "ر.س";
         const isAr = sub.language !== "en";
-        const safeSubName = sanitizeText(sub.name, 100) || "اشتراك";
-        const safeAmount = typeof sub.amount === "number" && Number.isFinite(sub.amount) ? sub.amount : 0;
+        const rawSubName = decryptText(sub.name, sub.userId, "subscriptions:name", "اشتراك");
+        const safeSubName = sanitizeText(rawSubName, 100) || "اشتراك";
+        const rawSubAmount = decryptNumber(sub.amount, sub.userId, "subscriptions:amount", 0);
+        const safeAmount = Number.isFinite(rawSubAmount) ? rawSubAmount : 0;
 
         const nextDate = new Date(billingDate);
         nextDate.setMonth(nextDate.getMonth() + 1);
@@ -533,11 +567,14 @@ export function processSubscriptions(targetUserId?: unknown): {
           ? `تم خصم ${safeAmount} ${safeCurrency} لاشتراك "${safeSubName}" بنجاح.`
           : `Successfully deducted ${safeAmount} ${safeCurrency} for subscription "${safeSubName}".`;
 
+        const encAmount = encryptNumber(safeAmount, sub.userId, "transactions:amount");
+        const encDesc = encryptText(safeSubName, sub.userId, "transactions:description");
+
         db.transaction(() => {
           db.prepare(`
             INSERT INTO transactions (id, amount, description, date, category, type, necessity, wallet, userId)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `).run(txId, safeAmount, safeSubName, dateStr, safeCat, "expense", "necessity", safeWallet, sub.userId);
+          `).run(txId, encAmount, encDesc, dateStr, safeCat, "expense", "necessity", safeWallet, sub.userId);
 
           db.prepare("UPDATE subscriptions SET nextBillingDate = ? WHERE id = ?").run(nextBillingDateStr, sub.id);
 
@@ -941,6 +978,11 @@ async function startServer() {
           db.prepare("UPDATE users SET discordAccessKey = ? WHERE id = ?").run(freshKey, user.id);
           user.discordAccessKey = freshKey;
         }
+        user.budgetThreshold = decryptNumber(user.budgetThreshold, uid, "users:budgetThreshold", 0);
+        user.initialCash = decryptNumber(user.initialCash, uid, "users:initialCash", 0);
+        user.initialBank = decryptNumber(user.initialBank, uid, "users:initialBank", 0);
+        user.emergencyFund = decryptNumber(user.emergencyFund, uid, "users:emergencyFund", 0);
+        user.savingsFund = decryptNumber(user.savingsFund, uid, "users:savingsFund", 0);
         user.hasSeenTutorial = Boolean(user.hasSeenTutorial);
         user.isAdmin = Boolean(user.isAdmin);
         user.aiAccess = Boolean(user.aiAccess || user.isAdmin);
@@ -974,11 +1016,21 @@ async function startServer() {
 
       const safeDisplayName = displayName !== undefined ? sanitizeText(displayName, 60) : null;
       const safeEmail = email !== undefined && isValidEmail(email) ? email.trim().toLowerCase() : null;
-      const safeBudget = typeof budgetThreshold === "number" && Number.isFinite(budgetThreshold) ? budgetThreshold : null;
-      const safeCash = typeof initialCash === "number" && Number.isFinite(initialCash) ? initialCash : null;
-      const safeBank = typeof initialBank === "number" && Number.isFinite(initialBank) ? initialBank : null;
-      const safeEmergency = typeof emergencyFund === "number" && Number.isFinite(emergencyFund) ? emergencyFund : null;
-      const safeSavings = typeof savingsFund === "number" && Number.isFinite(savingsFund) ? savingsFund : null;
+      const safeBudget = typeof budgetThreshold === "number" && Number.isFinite(budgetThreshold)
+        ? encryptNumber(budgetThreshold, id, "users:budgetThreshold")
+        : null;
+      const safeCash = typeof initialCash === "number" && Number.isFinite(initialCash)
+        ? encryptNumber(initialCash, id, "users:initialCash")
+        : null;
+      const safeBank = typeof initialBank === "number" && Number.isFinite(initialBank)
+        ? encryptNumber(initialBank, id, "users:initialBank")
+        : null;
+      const safeEmergency = typeof emergencyFund === "number" && Number.isFinite(emergencyFund)
+        ? encryptNumber(emergencyFund, id, "users:emergencyFund")
+        : null;
+      const safeSavings = typeof savingsFund === "number" && Number.isFinite(savingsFund)
+        ? encryptNumber(savingsFund, id, "users:savingsFund")
+        : null;
       const safeCurrency = currency !== undefined ? sanitizeText(currency, 10) : null;
       const safeTheme = theme === "light" ? "light" : theme === "dark" ? "dark" : null;
       const safeLanguage = language === "en" ? "en" : language === "ar" ? "ar" : null;
@@ -1022,18 +1074,42 @@ async function startServer() {
     
     try {
       const dbTransaction = db.transaction(() => {
-        db.prepare(`
-          UPDATE users 
-          SET initialCash = initialCash * ?, 
-              initialBank = initialBank * ?,
-              budgetThreshold = budgetThreshold * ?,
-              emergencyFund = emergencyFund * ?,
-              savingsFund = savingsFund * ?
-          WHERE id = ?
-        `).run(ratio, ratio, ratio, ratio, ratio, uid);
+        const u: any = db.prepare(`
+          SELECT initialCash, initialBank, budgetThreshold, emergencyFund, savingsFund
+          FROM users WHERE id = ?
+        `).get(uid);
 
-        db.prepare("UPDATE transactions SET amount = amount * ? WHERE userId = ?").run(ratio, uid);
-        db.prepare("UPDATE subscriptions SET amount = amount * ? WHERE userId = ?").run(ratio, uid);
+        if (u) {
+          const nextCash = encryptNumber(decryptNumber(u.initialCash, uid, "users:initialCash", 0) * ratio, uid, "users:initialCash");
+          const nextBank = encryptNumber(decryptNumber(u.initialBank, uid, "users:initialBank", 0) * ratio, uid, "users:initialBank");
+          const nextBudget = encryptNumber(decryptNumber(u.budgetThreshold, uid, "users:budgetThreshold", 0) * ratio, uid, "users:budgetThreshold");
+          const nextEmergency = encryptNumber(decryptNumber(u.emergencyFund, uid, "users:emergencyFund", 0) * ratio, uid, "users:emergencyFund");
+          const nextSavings = encryptNumber(decryptNumber(u.savingsFund, uid, "users:savingsFund", 0) * ratio, uid, "users:savingsFund");
+
+          db.prepare(`
+            UPDATE users 
+            SET initialCash = ?, 
+                initialBank = ?,
+                budgetThreshold = ?,
+                emergencyFund = ?,
+                savingsFund = ?
+            WHERE id = ?
+          `).run(nextCash, nextBank, nextBudget, nextEmergency, nextSavings, uid);
+        }
+
+        const txs = db.prepare("SELECT id, amount FROM transactions WHERE userId = ?").all(uid) as any[];
+        const updateTx = db.prepare("UPDATE transactions SET amount = ? WHERE id = ?");
+        for (const tx of txs) {
+          const scaled = decryptNumber(tx.amount, uid, "transactions:amount", 0) * ratio;
+          updateTx.run(encryptNumber(scaled, uid, "transactions:amount"), tx.id);
+        }
+
+        const subs = db.prepare("SELECT id, amount FROM subscriptions WHERE userId = ?").all(uid) as any[];
+        const updateSub = db.prepare("UPDATE subscriptions SET amount = ? WHERE id = ?");
+        for (const sub of subs) {
+          const scaled = decryptNumber(sub.amount, uid, "subscriptions:amount", 0) * ratio;
+          updateSub.run(encryptNumber(scaled, uid, "subscriptions:amount"), sub.id);
+        }
       });
 
       dbTransaction();
@@ -1129,8 +1205,13 @@ async function startServer() {
     try {
       const uid = req.params.uid;
       try { processSubscriptions(uid); } catch {}
-      const rows = db.prepare("SELECT * FROM transactions WHERE userId = ? ORDER BY date DESC").all(uid);
-      res.json(rows);
+      const rows = db.prepare("SELECT * FROM transactions WHERE userId = ? ORDER BY date DESC").all(uid) as any[];
+      const decryptedRows = rows.map((r) => ({
+        ...r,
+        amount: decryptNumber(r.amount, uid, "transactions:amount", 0),
+        description: decryptText(r.description, uid, "transactions:description", "")
+      }));
+      res.json(decryptedRows);
     } catch {
       res.status(500).json({ error: "Failed to fetch transactions" });
     }
@@ -1158,10 +1239,13 @@ async function startServer() {
 
       ensureUserExists(effectiveUserId);
 
+      const encAmount = encryptNumber(amount, effectiveUserId, "transactions:amount");
+      const encDesc = encryptText(safeDesc, effectiveUserId, "transactions:description");
+
       db.prepare(`
         INSERT INTO transactions (id, amount, description, date, category, type, necessity, wallet, toWallet, userId)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(safeTxId, amount, safeDesc, safeDate, safeCat, safeType, safeNecessity, safeWallet, safeToWallet, effectiveUserId);
+      `).run(safeTxId, encAmount, encDesc, safeDate, safeCat, safeType, safeNecessity, safeWallet, safeToWallet, effectiveUserId);
 
       // Safe Discord notification
       try {
@@ -1233,8 +1317,13 @@ async function startServer() {
   // Recurring
   app.get("/api/recurring/:userId", enforceUserAccess("userId"), (req: Request, res: Response) => {
     try {
-      const recurring = db.prepare("SELECT * FROM recurring_transactions WHERE userId = ?").all(req.params.userId);
-      res.json(recurring);
+      const uid = req.params.userId;
+      const recurring = db.prepare("SELECT * FROM recurring_transactions WHERE userId = ?").all(uid) as any[];
+      res.json(recurring.map((r) => ({
+        ...r,
+        amount: decryptNumber(r.amount, uid, "recurring_transactions:amount", 0),
+        description: decryptText(r.description, uid, "recurring_transactions:description", "")
+      })));
     } catch {
       res.status(500).json({ error: "Failed to fetch recurring transactions" });
     }
@@ -1259,6 +1348,9 @@ async function startServer() {
 
       ensureUserExists(effectiveUserId);
 
+      const encAmount = encryptNumber(amount, effectiveUserId, "recurring_transactions:amount");
+      const encDesc = encryptText(safeDesc, effectiveUserId, "recurring_transactions:description");
+
       db.prepare(`
         INSERT INTO recurring_transactions (id, amount, description, category, type, wallet, frequency, autoProcess, userId)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1270,7 +1362,7 @@ async function startServer() {
           wallet = excluded.wallet,
           frequency = excluded.frequency,
           autoProcess = excluded.autoProcess
-      `).run(safeId, amount, safeDesc, safeCat, safeType, safeWallet, safeFreq, safeAuto, effectiveUserId);
+      `).run(safeId, encAmount, encDesc, safeCat, safeType, safeWallet, safeFreq, safeAuto, effectiveUserId);
 
       res.json({ status: "ok" });
     } catch {
@@ -1302,8 +1394,12 @@ async function startServer() {
     try {
       const uid = req.params.uid;
       try { processSubscriptions(uid); } catch {}
-      const rows = db.prepare("SELECT * FROM subscriptions WHERE userId = ?").all(uid);
-      res.json(rows);
+      const rows = db.prepare("SELECT * FROM subscriptions WHERE userId = ?").all(uid) as any[];
+      res.json(rows.map((r) => ({
+        ...r,
+        name: decryptText(r.name, uid, "subscriptions:name", ""),
+        amount: decryptNumber(r.amount, uid, "subscriptions:amount", 0)
+      })));
     } catch {
       res.status(500).json({ error: "Failed to fetch subscriptions" });
     }
@@ -1329,6 +1425,9 @@ async function startServer() {
 
       ensureUserExists(effectiveUserId);
 
+      const encName = encryptText(safeName, effectiveUserId, "subscriptions:name");
+      const encAmount = encryptNumber(amount, effectiveUserId, "subscriptions:amount");
+
       db.prepare(`
         INSERT INTO subscriptions (id, name, amount, nextBillingDate, category, wallet, autoDeduct, userId)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -1339,7 +1438,7 @@ async function startServer() {
           category = excluded.category,
           wallet = excluded.wallet,
           autoDeduct = excluded.autoDeduct
-      `).run(safeId, safeName, amount, safeDate, safeCat, safeWallet, safeAutoDeduct, effectiveUserId);
+      `).run(safeId, encName, encAmount, safeDate, safeCat, safeWallet, safeAutoDeduct, effectiveUserId);
 
       res.json({ status: "ok" });
     } catch {
@@ -1365,11 +1464,22 @@ async function startServer() {
 
   app.get("/api/snapshots/:uid", enforceUserAccess("uid"), (req: Request, res: Response) => {
     try {
-      const rows = db.prepare("SELECT * FROM snapshots WHERE userId = ? ORDER BY date DESC").all(req.params.uid);
+      const uid = req.params.uid;
+      const rows = db.prepare("SELECT * FROM snapshots WHERE userId = ? ORDER BY date DESC").all(uid) as any[];
       res.json(rows.map((r: any) => {
         let transactions = [];
-        try { transactions = JSON.parse(r.data || "[]"); } catch {}
-        return { ...r, transactions };
+        try {
+          const decryptedJson = decryptText(r.data, uid, "snapshots:data", "[]");
+          transactions = JSON.parse(decryptedJson || "[]");
+        } catch {}
+        return {
+          ...r,
+          totalAmount: decryptNumber(r.totalAmount, uid, "snapshots:totalAmount", 0),
+          cashAmount: decryptNumber(r.cashAmount, uid, "snapshots:cashAmount", 0),
+          bankAmount: decryptNumber(r.bankAmount, uid, "snapshots:bankAmount", 0),
+          data: undefined,
+          transactions
+        };
       }));
     } catch {
       res.status(500).json({ error: "Failed to fetch snapshots" });
@@ -1391,10 +1501,15 @@ async function startServer() {
 
       ensureUserExists(effectiveUserId);
 
+      const encTotal = encryptNumber(safeTotal, effectiveUserId, "snapshots:totalAmount");
+      const encCash = encryptNumber(safeCash, effectiveUserId, "snapshots:cashAmount");
+      const encBank = encryptNumber(safeBank, effectiveUserId, "snapshots:bankAmount");
+      const encData = encryptText(safeData, effectiveUserId, "snapshots:data");
+
       db.prepare(`
         INSERT INTO snapshots (id, date, totalAmount, cashAmount, bankAmount, transactionCount, userId, data)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(safeId, safeDate, safeTotal, safeCash, safeBank, safeCount, effectiveUserId, safeData);
+      `).run(safeId, safeDate, encTotal, encCash, encBank, safeCount, effectiveUserId, encData);
 
       res.json({ status: "ok" });
     } catch {
@@ -1477,8 +1592,15 @@ async function startServer() {
 
   app.get("/api/loans/:uid", enforceUserAccess("uid"), (req: Request, res: Response) => {
     try {
-      const rows = db.prepare("SELECT * FROM loans WHERE userId = ? ORDER BY startDate DESC").all(req.params.uid);
-      res.json(rows);
+      const uid = req.params.uid;
+      const rows = db.prepare("SELECT * FROM loans WHERE userId = ? ORDER BY startDate DESC").all(uid) as any[];
+      res.json(rows.map((r) => ({
+        ...r,
+        amount: decryptNumber(r.amount, uid, "loans:amount", 0),
+        remainingAmount: decryptNumber(r.remainingAmount, uid, "loans:remainingAmount", 0),
+        personName: decryptText(r.personName, uid, "loans:personName", ""),
+        description: decryptText(r.description, uid, "loans:description", "")
+      })));
     } catch {
       res.status(500).json({ error: "Failed to fetch loans" });
     }
@@ -1505,6 +1627,11 @@ async function startServer() {
 
       ensureUserExists(effectiveUserId);
 
+      const encAmount = encryptNumber(amount, effectiveUserId, "loans:amount");
+      const encRemaining = encryptNumber(safeRemaining, effectiveUserId, "loans:remainingAmount");
+      const encPerson = encryptText(safePerson, effectiveUserId, "loans:personName");
+      const encDesc = encryptText(safeDesc, effectiveUserId, "loans:description");
+
       db.prepare(`
         INSERT INTO loans (id, amount, remainingAmount, personName, description, type, status, dueDate, startDate, wallet, userId)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1517,7 +1644,7 @@ async function startServer() {
           status = excluded.status,
           dueDate = excluded.dueDate,
           wallet = excluded.wallet
-      `).run(safeId, amount, safeRemaining, safePerson, safeDesc, safeType, safeStatus, safeDueDate, safeStartDate, safeWallet, effectiveUserId);
+      `).run(safeId, encAmount, encRemaining, encPerson, encDesc, safeType, safeStatus, safeDueDate, safeStartDate, safeWallet, effectiveUserId);
 
       res.json({ status: "ok" });
     } catch {
@@ -1542,11 +1669,13 @@ async function startServer() {
         return res.status(403).json({ error: "Forbidden: Cannot repay another user's loan" });
       }
 
-      const newRemaining = Math.max(0, loan.remainingAmount - amount);
+      const currentRemaining = decryptNumber(loan.remainingAmount, loan.userId, "loans:remainingAmount", 0);
+      const newRemaining = Math.max(0, currentRemaining - amount);
       const newStatus = newRemaining === 0 ? "paid" : loan.status;
+      const encNewRemaining = encryptNumber(newRemaining, loan.userId, "loans:remainingAmount");
 
       db.prepare("UPDATE loans SET remainingAmount = ?, status = ? WHERE id = ?")
-        .run(newRemaining, newStatus, req.params.id);
+        .run(encNewRemaining, newStatus, req.params.id);
       
       res.json({ status: "ok", remainingAmount: newRemaining, loanStatus: newStatus });
     } catch {
@@ -1910,10 +2039,13 @@ async function startServer() {
       const id = nodeCrypto.randomUUID();
       const date = new Date().toISOString();
 
+      const encAmount = encryptNumber(parsedAmount, user.id, "transactions:amount");
+      const encDesc = encryptText(parsedDesc, user.id, "transactions:description");
+
       db.prepare(`
         INSERT INTO transactions (id, amount, description, date, category, type, necessity, wallet, userId)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, parsedAmount, parsedDesc, date, safeCat, safeType, safeNecessity, safeWallet, user.id);
+      `).run(id, encAmount, encDesc, date, safeCat, safeType, safeNecessity, safeWallet, user.id);
 
       const walletLabel = safeWallet === "cash" ? "كاش" : "الصرافة";
       const currency = sanitizeText(user.currency || "ر.س", 10) || "ر.س";
@@ -2052,7 +2184,7 @@ async function startServer() {
           type: "broadcast",
           fields: [
             { name: "📢 عنوان التعميم", value: safeTitle, inline: true },
-            { name: "������ عدد المستلمين", value: `${users.length} مستخدم`, inline: true },
+            { name: "👥 عدد المستلمين", value: `${users.length} مستخدم`, inline: true },
             { name: "💬 نص الرسالة", value: safeMessage, inline: false }
           ]
         }).catch(() => {});
